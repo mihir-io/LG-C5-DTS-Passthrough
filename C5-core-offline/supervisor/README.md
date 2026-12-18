@@ -19,8 +19,8 @@ The TV build uses the `armv7-unknown-linux-musleabihf` target and an ARM cross l
 
 ## How a session works
 
-1. [Device inspection](src/device/mod.rs) checks the firmware, services, receiver, menu, database hashes, four HDMI EDIDs and stock PCM. [Driver checks](src/device/driver.rs) compare the selected audio module and eight stock module digests against the tested build.
-2. [Guards](src/device/guard.rs) run as separate processes of the same binary. They own the temporary model, driver and eARC setting. They use message deadlines and hard time limits so a lost controller cannot renew a session indefinitely.
+1. [Device inspection](src/device/mod.rs) checks the firmware, services, receiver, menu, database hashes, four HDMI EDIDs and stock PCM. After a receiver swap a separate stock check can refresh an inactive HDMI 3 profile by selecting the input and returning to HDMI 1. [Driver checks](src/device/driver.rs) compare the selected audio module and eight stock module digests against the tested build.
+2. [Guards](src/device/guard.rs) run as separate processes of the same binary. They own the temporary model, driver, test input selection and specific menu changes. They use message deadlines and hard time limits so a lost controller cannot renew a session indefinitely.
 3. [Live monitoring](src/device/live.rs) correlates audio counters, source format, decoder slot, underflow and clock checks. [Direct ARC](src/arc.rs) restricts inputs 1 and 3 to DTS core. [eARC](src/earc.rs) supports core and HD. [Output verification](src/output.rs) requires a fresh matching driver callback.
 4. [Resident monitoring](src/device/resident.rs) tracks input, HDMI presence, display and sound changes. It suspends recovery on conflicting user actions. [EDID repair](src/repair.rs) checks the measured profile before allowing a targeted update.
 5. [Restoration](src/device/profile.rs) checks ownership before changing each input, verifies the original device records and checks PCM after driver removal. A delayed HDMI 3 record has a narrowly scoped refresh path.

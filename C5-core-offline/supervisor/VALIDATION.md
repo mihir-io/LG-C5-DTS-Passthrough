@@ -18,7 +18,8 @@ The following results use the C5's driver callbacks, carrier and decoder status,
 |---|---|
 | Individual clips | DTS core at 48 kHz and DTS-HD MA with a 192 kHz HDMI carrier. Each held for over 3.4 seconds. |
 | HDMI 3 → 1 → 3 with each format | PCM on HDMI 1, then a fresh encoded callback on HDMI 3 using the original driver instance and continuing Fedora stream. |
-| Rapid eARC Off → On with MA | The same driver accepted a second 192 kHz callback. The returning carrier held for 2.75 seconds with a steady underflow counter. |
+| Rapid eARC Off → On with DTS-HD MA | Two 192 kHz callbacks from one driver. After the second callback the carrier held for 2.75 s. |
+| Rapid eARC Off → On with DTS core | Two 48 kHz callbacks from one driver. After the second callback the carrier held for 2.73 s. |
 
 The first native toggle stopped while LG still advertised a reduced HDMI 3 profile. The model and configuration hashes had already returned to stock. A guarded template refresh and one stock input cycle cleared the stale record. Rust now recognizes that specific disabled record, checks the other inputs and the ownership of the settings, and performs the refresh when needed. During subsequent stops, recovery and post-test comparisons completed automatically.
 
@@ -26,7 +27,17 @@ The physical Off transition can follow the menu's On reply. For this test the co
 
 After each successful trial the driver was absent. The model setting, two configuration file hashes, service identities, four physical EDIDs and LG's control records matched the preflight snapshot. The source readbacks were checked independently. NHK World resumed on HDMI 1 with PCM.
 
-The final native build passed 20 unit tests and Clippy with warnings denied. The recorded decisions have SHA-256 `68d739b73e753669c2bcef9f93b8abc0805d579b2eeeb8a12948d47f12d5abca`. Another 445 decisions from three direct ARC recordings matched between Linux and emulated ARM. These are additional replays of the hybrid sessions below.
+The Yamaha supplied non-UTF-8 bytes in its HDMI vendor data. The direct ARC preflight caught that before driver loading. The cable reader now looks for a single valid 5 V status field in the raw report. After changing receivers, HDMI 3 still had the previous receiver's EDID until it was selected. A guarded stock selection now handles that specific mismatch before the active trial.
+
+The final native build passed 21 unit tests and Clippy with warnings denied. The recorded decisions have SHA-256 `68d739b73e753669c2bcef9f93b8abc0805d579b2eeeb8a12948d47f12d5abca`. Another 445 decisions from three direct ARC recordings matched between Linux and emulated ARM. These are additional replays of the hybrid sessions below.
+
+## Native direct ARC experiments
+
+The direct source profile advertises PCM, AC-3 and DTS core. The supervisor samples the cable after LG changes the HDMI 3 EDID. A first attempt stopped during publication. On the successful retest the C5 observed a 5 V pulse and the supervisor waited 1.39 s, including 620 ms of stable presence, then checked the EDID and ownership again.
+
+| Transition | Result |
+|---|---|
+| HDMI 3 → HDMI 1 → HDMI 3 | The same Fedora stream and driver passed through PCM and returned to DTS core. A fresh 48 kHz callback was followed by 2.69 s of stable output. |
 
 ## Earlier live comparisons with the Python device adapter
 

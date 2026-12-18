@@ -256,13 +256,19 @@ pub(super) fn ports() -> Result<[String; 4]> {
     Ok([edid(1)?, edid(2)?, edid(3)?, edid(4)?])
 }
 pub(super) fn cable(p: u8) -> Result<u8> {
-    let s = text(&format!("/proc/lgtv-driver/hdmi_status/hdmi.p{p}"))?;
-    match (
-        s.lines().any(|r| r == "link_hdmi_5v:1"),
-        s.lines().any(|r| r == "link_hdmi_5v:0"),
-    ) {
-        (true, false) => Ok(1),
-        (false, true) => Ok(0),
+    let bytes = raw(&format!("/proc/lgtv-driver/hdmi_status/hdmi.p{p}"), 131072)?;
+    cable_level(&bytes)
+}
+// The SPD vendor and product fields contain raw HDMI bytes. Require exactly
+// one complete ASCII link row without decoding the unrelated SPD payload.
+fn cable_level(bytes: &[u8]) -> Result<u8> {
+    let mut rows = bytes
+        .split(|&b| b == b'\n')
+        .map(|r| r.strip_suffix(b"\r").unwrap_or(r))
+        .filter_map(|r| r.strip_prefix(b"link_hdmi_5v:"));
+    match (rows.next(), rows.next()) {
+        (Some(b"1"), None) => Ok(1),
+        (Some(b"0"), None) => Ok(0),
         _ => Err("ambiguous cable level"),
     }
 }
@@ -323,4 +329,28 @@ pub(super) fn display() -> Result<[String; 2]> {
         field(&v["settings"], "gameOptimization")?,
         field(&v["settings"], "uhdDeepColor")?,
     ])
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn binary_spd_keeps_pin_strict() {
+        assert_eq!(
+            cable_level(b"spd_vendor_name:\"\xe8YAMAHA\"\nlink_hdmi_5v:1\n").unwrap(),
+            1
+        );
+        assert_eq!(
+            cable_level(b"link_hdmi_5v:0\r\nspd_product_description:\xd1").unwrap(),
+            0
+        );
+        for bad in [
+            b"spd_vendor_name:link_hdmi_5v:1".as_slice(),
+            b"link_hdmi_5v:\xe81",
+            b"link_hdmi_5v:0\nlink_hdmi_5v:1",
+            b"link_hdmi_5v:1\nlink_hdmi_5v:1",
+            b"link_hdmi_5v:1x",
+        ] {
+            assert!(cable_level(bad).is_err());
+        }
+    }
 }

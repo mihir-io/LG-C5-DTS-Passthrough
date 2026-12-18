@@ -317,6 +317,8 @@ fn recovery_check() -> Result<()> {
 pub(super) fn run(mode: &str) -> Result<()> {
     match mode {
         "--c5-inspect" => inspect(),
+        "--c5-input-guard" => guard::input_guard(),
+        "--c5-sync" => profile::sync_stock(),
         "--c5-driver-guard" => guard::driver_guard(),
         "--c5-model-guard" => guard::model_guard(),
         "--c5-setting-guard" => guard::setting_guard(),

@@ -134,14 +134,11 @@ fn dynamic(c: &Value, enhanced: bool, port: usize) -> Result<()> {
 }
 pub(super) fn publish(base: &Snapshot, p: usize, prior: &str, revert: bool, id: u64) -> Result<()> {
     let (block, target) = pair(base.enhanced, p, revert, prior)?;
-    check(
-        receiver()?.0 == base.enhanced
-            && services()? == base.services
-            && cache()? == base.cache
-            && menu()? == ORDINARY
-            && pins()? == [1, 1],
-        "publication topology",
-    )?;
+    check(receiver()?.0 == base.enhanced, "publication receiver")?;
+    check(services()? == base.services, "publication services")?;
+    check(cache()? == base.cache, "publication cache")?;
+    check(menu()? == ORDINARY, "publication menu")?;
+    check(pins()? == [1, 1], "publication cables")?;
     dynamic(&controls()?, base.enhanced, p)?;
     check(
         if revert {
@@ -161,6 +158,35 @@ pub(super) fn publish(base: &Snapshot, p: usize, prior: &str, revert: bool, id: 
     while edid(p)? != target {
         check(now() < deadline, "publication not confirmed")?;
         sleep(100)
+    }
+    if !base.enhanced && !revert && p == 3 {
+        // The first source can pulse its 5 V line while acquiring the EDID.
+        // Confirm stable presence before checking the next publication.
+        let start = now();
+        let mut up = None;
+        let mut pulse = false;
+        loop {
+            let levels = pins()?;
+            check(
+                levels[1] == 1 && now() - start < 2_700_000,
+                "ARC source did not settle",
+            )?;
+            if levels[0] == 1 {
+                let t = now();
+                if t - *up.get_or_insert(t) >= 620_000 {
+                    break;
+                }
+            } else {
+                up = None;
+                pulse = true;
+            }
+            sleep(60)
+        }
+        check(
+            edid(p)? == target && owner()? == id,
+            "changed during HDMI pulse",
+        )?;
+        report(&json!({"arc_publication":p,"source_pulse":pulse,"settled_us":now()-start}))?;
     }
     Ok(())
 }
@@ -200,6 +226,54 @@ fn await_receiver(enhanced: bool) -> Result<Value> {
         sleep(450)
     }
     Err("receiver did not return")
+}
+// An inactive HDMI 3 can keep the previous sink's advertisement after a
+// physical ARC/eARC cable change. A stock selection lets LG refresh it.
+pub(super) fn sync_stock() -> Result<()> {
+    system()?;
+    let base = Snapshot::read()?;
+    if base.stock().is_ok() {
+        stable_pcm(base.enhanced, 0)?;
+        return report(&json!({"refreshed":false}));
+    }
+    let (prior, previous, expected) = if base.enhanced {
+        (crate::arc::STOCK[1], DIRECT, EARLY)
+    } else {
+        (STOCK3, EARLY, DIRECT)
+    };
+    let next = baseline_links(base.enhanced)[2];
+    check(
+        base.ports[2] == prior || base.ports[2] == next,
+        "unrelated HDMI 3",
+    )?;
+    let mut projected = base.clone();
+    projected.ports[2] = next.to_owned();
+    let rows = projected.controls["data"]
+        .as_array_mut()
+        .ok_or("HDMI control list")?;
+    let mut source = rows.iter_mut().filter(|v| v["inputPort"] == 3);
+    let row = source.next().ok_or("HDMI 3 control")?;
+    check(
+        source.next().is_none()
+            && row["ctrlType"] == 2
+            && row["inputType"] == "hdmi"
+            && (row["sads"] == previous || row["sads"] == expected),
+        "unowned input control",
+    )?;
+    row["sads"] = json!(expected);
+    projected.stock()?;
+    stable_pcm(base.enhanced, 0)?;
+    let g = guard::armed_guard("--c5-input-guard")?;
+    let result = cycle(&base);
+    g.finish("restored")?;
+    result?;
+    let mut end = Snapshot::read()?;
+    end.stock()?;
+    end.controls = base.controls.clone();
+    end.ports = base.ports.clone();
+    check(end == base, "other stock state changed")?;
+    stable_pcm(base.enhanced, 0)?;
+    report(&json!({"refreshed":true,"enhanced":base.enhanced}))
 }
 fn cycle(base: &Snapshot) -> Result<()> {
     check(

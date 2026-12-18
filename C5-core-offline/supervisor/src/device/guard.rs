@@ -255,6 +255,23 @@ pub(super) fn direct_guard(leg: Excursion) -> Result<()> {
     )?;
     say("restored")
 }
+pub(super) fn input_guard() -> Result<()> {
+    system()?;
+    check(
+        absent()? && foreground()? == "1" && model()? == "TrueHD" && database()? == [DB, FACTORY],
+        "stock input owner",
+    )?;
+    let rx = receive(std::io::stdin())?;
+    armed(&rx)?;
+    let t = now();
+    let _ = await_release(&rx, t, t + 22_000_000, 19_000_000);
+    check(
+        absent()? && model()? == "TrueHD" && menu()? == ORDINARY,
+        "input guard precondition",
+    )?;
+    profile::home()?;
+    say("restored")
+}
 pub(super) fn setting_guard() -> Result<()> {
     system()?;
     check(

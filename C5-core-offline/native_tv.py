@@ -18,7 +18,7 @@ def package(verified=True):
 def command(pipe,pin,mode,image,extras=None,recording=b""):
     import io,tarfile
     interactive=("--c5-trial","--c5-switch","--c5-resident","--c5-toggle","--c5-arc-auto","--c5-arc-speaker")
-    if mode not in ("--c5-inspect","--replay","--c5-rehearse","--c5-audit","--c5-guard-test","--c5-pcm","--c5-recovery-check",*interactive):
+    if mode not in ("--c5-inspect","--c5-sync","--replay","--c5-rehearse","--c5-audit","--c5-guard-test","--c5-pcm","--c5-recovery-check",*interactive):
         raise ValueError("unknown session")
     if mode not in ("--replay","--c5-inspect","--c5-guard-test"):
         device=json.loads((build.OUT/"device.json").read_text())
