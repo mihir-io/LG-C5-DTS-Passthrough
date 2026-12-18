@@ -67,7 +67,7 @@ These are sample times from the start of the host observation, including launch 
 
 The stock direct ARC captures on HDMI 1 and 3 contained `26 095707 150750` (PCM and AC-3). In the stock Optical control the HDMI 3 source saw `2c 095707 150750 570701 670407`. Its valid ELD reported the last descriptor as MLP (Dolby TrueHD), eight channels at 48 kHz. The original eARC list on the same input ended in `675400`.
 
-[LG's webOS 25 output table](https://kr.eguide.lgappstv.com/manual/w25/w25_us25/enga.html) lists Dolby Digital over Optical for a TrueHD HDMI input, and Dolby Digital, Dolby Digital Plus or Atmos over regular ARC, subject to model and receiver support. Only eARC lists TrueHD as an output. The source's EDID describes acceptable HDMI input. It cannot prove which format reached a downstream receiver. We did not measure a forced TrueHD conversion during this experiment.
+[LG's webOS 25 output table](https://kr.eguide.lgappstv.com/manual/w25/w25_us25/enga.html) lists Dolby Digital over Optical for a TrueHD HDMI input, and Dolby Digital, Dolby Digital Plus or Atmos over regular ARC, subject to model and receiver support. Only eARC lists TrueHD as an output. The source's EDID describes acceptable HDMI input. It cannot prove which format reached a downstream receiver.
 
 ### Stock TrueHD with Optical selected
 
@@ -83,5 +83,15 @@ In `libumi`, `setOutputTypeForPassThrough` checked the re-encode priority and to
 | PCM | `2 1 0 0 1` | PCM output, no encoder |
 
 For both TrueHD labels the driver issued `codec=ac3` to the encoder and connected the mixer to the encoder and the encoder to Optical. The same result held across two decoder slots, two HDMI channel readbacks and ten decoder information values per label. These are repeatability checks of the control path. Hardware calls and status replies were simulated, with an encoder available. No DSP frames, output channel count or receiver lock were measured. No TV-side tracing or software change was needed.
+
+### Live confirmation on HDMI 3
+
+With the stock TrueHD model, Pass Through and Optical selected, the C5 converted TrueHD to Dolby Digital. The receiver displayed Dolby Digital on its Optical input. The test used the TV's normal input and sound selectors. No test driver, supervisor, model override or EDID editor was loaded. Both the TV and the source reported the original Optical profile on HDMI 3 (EDID digest prefix `08cd84dc0e43`).
+
+* Fedora played 30 seconds of silent 48 kHz TrueHD directly to the TV. The HDMI link carried MAT at 192 kHz. The separate HDMI output to the receiver was left alone. The source verified the stream digest and live ALSA parameters.
+* The C5 reported TrueHD after 0.63 s. At 1.01 s its decoder reported PCM output and the Optical transmitter reported `DD` with mixing enabled. All 73 observations from then through 29.80 s agreed. The Optical underflow counter rose during startup and stayed at 68 after lock. The driver's fresh Optical callback confirmed AC-3 at 48 kHz. ARC and eARC were inactive.
+* The generated file decoded locally as 5.1 in every frame. The C5 reported two channels at both the decoder input and its PCM output. The test verifies the converted format. Surround preservation and audible quality remain unverified.
+
+After playback, the original HDMI input, sound settings including output history, stock EDIDs on all four sockets, configuration hashes and EIM cache matched the baseline. The source recovered its original HDMI profile and the TV resumed PCM on eARC.
 
 Preserve the existing Dolby descriptors. The [DTS-HD checks](VALIDATION.md) have not established an equivalent automatic extraction path for this C5. Advertise only the core on direct ARC and Optical until the complete incoming HD to outgoing core path is verified.
