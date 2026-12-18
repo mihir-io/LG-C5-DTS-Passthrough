@@ -6,6 +6,7 @@ mod guard;
 mod io;
 mod live;
 mod optical;
+mod optical_profile;
 mod profile;
 mod resident;
 use super::{check, Result};
@@ -221,7 +222,7 @@ fn session(
     let result = (|| {
         profile::activate(&base)?;
         profile_owner.send("tick")?;
-        let mut driver = guard::armed_guard(driver::guard_mode())?;
+        let mut driver = guard::armed_guard("--c5-driver-guard")?;
         let body = (|| {
             driver.expect("active", 14000)?;
             let window = now();
@@ -322,7 +323,7 @@ pub(super) fn run(mode: &str) -> Result<()> {
         "--c5-optical-route-guard" => optical::route_guard(),
         "--c5-optical-dts" => optical::probe(),
         "--c5-optical-audit" => driver::rehearsal(true),
-        "--c5-optical-driver-guard" => guard::driver_guard(),
+        "--c5-optical-profile" => optical_profile::rehearse(),
         "--c5-optical-pcm" => optical::control(false),
         "--c5-optical-ac3" => optical::control(true),
         "--c5-input-guard" => guard::input_guard(),
@@ -344,6 +345,8 @@ pub(super) fn run(mode: &str) -> Result<()> {
         "--c5-switch" => session(live::switch),
         "--c5-toggle" => session(live::toggle),
         "--c5-resident" => session(live::watch),
+        "--c5-output-test" => session(|s, id, t, p, d| live::outputs(s, id, t, p, d, false)),
+        "--c5-output-live" => session(|s, id, t, p, d| live::outputs(s, id, t, p, d, true)),
         "--c5-rehearse" => driver::rehearsal(false),
         "--c5-audit" => driver::rehearsal(true),
         "--c5-guard-test" => guard::rehearse(),

@@ -6,7 +6,7 @@ pub(super) const CHANGED: &str = "2ec8d82203969e2fd5ff5818d587759924b22ca266cbf6
 pub(super) const NEW3: &str = "c150d2a9f3783fa9788ba8337c8c2b65b1b5b4c8c6d5c0bb288709cbbbddfb20";
 pub(super) const NEW1: &str = "dbae8a2490cc580b8c73a89ebee8664ee812e8b108e2dfe766699f328f4c60ae";
 const DTS: &str = "320f7f071507505706003d1ec05f7e07675400";
-const EARLY: &str = "2c0f7f07150750570600675400";
+pub(super) const EARLY: &str = "2c0f7f07150750570600675400";
 const LIMITED: &str = "290957071507503d04c0";
 const DIRECT: &str = "26095707150750";
 const WIDE: &str = "2c0957071507503d1ec05f7e07";
@@ -86,7 +86,7 @@ fn pair(
         let new = [NEW1, NEW3][n];
         let old = [STOCK1, STOCK3][n];
         check(
-            prior == if revert { new } else { old },
+            prior == if revert { new } else { old } || optical_profile::limited(port, prior),
             "unexpected eARC preimage",
         )?;
         Ok(if revert { (EARLY, old) } else { (DTS, new) })
@@ -103,7 +103,7 @@ fn pair(
         }
     }
 }
-fn dynamic(c: &Value, enhanced: bool, port: usize) -> Result<()> {
+pub(super) fn dynamic(c: &Value, enhanced: bool, port: usize) -> Result<()> {
     for (group, field, speaker) in [("data", "sads", "sadb"), ("deviceInfo", "SADs", "SADB")] {
         let mut rows = c[group]
             .as_array()
@@ -147,6 +147,20 @@ pub(super) fn publish(
     let sink = base.receiver["port"].as_u64().ok_or("receiver port")? as usize;
     check(link_pair(p, sink)? == [1, 1], "publication cables")?;
     dynamic(&controls()?, base.enhanced, p)?;
+    if optical_profile::limited(p, prior) {
+        // A dynamic row can already show LG's stock audio block while the
+        // actual input EDID still contains our Optical block.
+        let f = Frame::read(p)?;
+        check(
+            base.enhanced
+                && (revert || id > 0)
+                && f.owner == id
+                && f.output(true)
+                && f.edid == prior
+                && receiver()?.1 == base.receiver,
+            "optical release context",
+        )?;
+    }
     check(
         if revert {
             absent()? && model()? == "TrueHD" && database()? == base.db
@@ -376,8 +390,8 @@ pub(super) fn finish(base: &Snapshot) -> Result<()> {
         }
         for (p, held) in [(3, NEW3), (1, NEW1)] {
             let cur = edid(p)?;
-            if cur == held {
-                publish(base, p, held, true, 0)?;
+            if cur == held || optical_profile::limited(p, &cur) {
+                publish(base, p, &cur, true, 0)?;
                 sleep(2100)
             } else {
                 check(cur == base.ports[p - 1], "changed input before rollback")?;
@@ -421,6 +435,20 @@ pub(super) fn finish(base: &Snapshot) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn restore_exact_optical_profiles_on_their_own_inputs() {
+        for (n, p) in [1, 3].into_iter().enumerate() {
+            let held = optical_profile::TARGET[n];
+            assert_eq!(
+                pair(true, p, true, held).unwrap(),
+                (EARLY, [STOCK1, STOCK3][n])
+            );
+            assert_eq!(pair(true, p, false, held).unwrap(), (DTS, [NEW1, NEW3][n]));
+            assert!(pair(true, 4 - p, true, held).is_err());
+            assert!(pair(false, p, true, held).is_err());
+            assert!(pair(true, p, true, "unrecognized").is_err());
+        }
+    }
     #[test]
     fn disabled_hdmi3_only() {
         let row = json!({"inputType":"hdmi","ctrlType":1,"inputPort":3,"sads":"","sadb":""});

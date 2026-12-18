@@ -73,6 +73,20 @@ pub struct Earc {
     pub menu_at: Option<u64>,
 }
 impl Earc {
+    // Optical and in-flight core events share the hardware counter. Retire
+    // the old HDMI evidence so it cannot satisfy an eARC return.
+    pub(crate) fn boundary(&mut self, count: u64) -> Result<()> {
+        check(
+            !self.pending()
+                && self.arm.is_none()
+                && self.accepts.unwrap_or(0).checked_add(1) == Some(count),
+            "unrelated output status",
+        )?;
+        self.accepts = Some(count);
+        self.live = None;
+        self.off_since = None;
+        Ok(())
+    }
     pub fn menu(
         &mut self,
         since: u64,
@@ -299,6 +313,17 @@ impl Earc {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn optical_callback_retires_prior_hdmi_proof() {
+        let mut e = Earc::default();
+        e.route(10, sample(1, [1, 1])).unwrap();
+        assert!(e.boundary(1).is_err());
+        assert!(e.boundary(3).is_err());
+        e.boundary(2).unwrap();
+        assert!(e.live.is_none());
+        assert!(e.boundary(2).is_err());
+        assert!(e.route(12, sample(3, [1, 1])).is_ok());
+    }
     fn sample(count: u64, pins: [u8; 2]) -> Route {
         serde_json::from_value(
             json!({"front":"3","menu":["external_arc","passThrough","on"],

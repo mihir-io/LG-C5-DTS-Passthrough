@@ -1,0 +1,110 @@
+--- a/target/aud-hal/earc_route.c
++++ b/target/aud-hal/earc_route.c
+@@ -1,4 +1,5 @@
+ /* SPDX-License-Identifier: GPL-2.0-only */
++/* Modified 2026-12-18 for C5 optical and HDMI audio output selection. */
+ /* eARC route for rooted LG webOS 25 TVs (LG aud_hal driver), on the 5.4.268 and
+  * 6.12.44 kernel generations: platform/linux-5.4-6.12.h, built per generation by build.py.
+  *
+@@ -12,7 +13,7 @@
+ #include "../../core/module.h"
+ #include "earc_decode.h"
+ #include "earc_hdmi.h"
+-#include "earc_probe.h"
++#include "c5_output.h"
+
+ typedef void *(*block_fn)(const char *, unsigned int);
+
+@@ -46,7 +47,7 @@
+ static u32 app_route, app_overrides, app_prints, lease_registered;
+ static unsigned long lease_word;
+ #define APP_ROUTE() ((u32)(__atomic_load_n(&lease_word, __ATOMIC_ACQUIRE) & 3))
+-static u32 matched_decoder = EARC_NO_DECODER;  /* the last _set_output match's decoder (0 or 1) */
++static u32 matched_route = EARC_NO_DECODER;  /* transport and decoder in one atomic snapshot */
+ static struct target_kprobe input_start_probe, input_property_probe, mix_probe;
+ static u32 mix_registered, mix_clears;
+ static struct target_kprobe mute_probe;
+@@ -453,7 +454,13 @@
+         open = *(volatile u8 *)slot.open;
+         started = *(volatile u8 *)slot.started;
+     }
+-    if (!descriptor || !earc_session_policy_match(index, mask_word, codec, open, started)) {
++    u32 selected = c5_route(index, mask_word, codec, open, started);
++    if (!descriptor || selected == C5_RETIRED) {
++        /* Retire this decoder on disconnect or unsupported output. Leave
++         * unrelated mixer updates and the other decoder alone. */
++        u32 old = __atomic_load_n(&matched_route, __ATOMIC_RELAXED);
++        if (has_slot && c5_slot(old) == index)
++            __atomic_compare_exchange_n(&matched_route, &old, C5_RETIRED, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+         if (__atomic_add_fetch(&nomatch_prints, 1, __ATOMIC_RELAXED) <= 8) {
+             if (has_slot)
+                 printk("\0016earc_route: pass nomatch index=%llu desc=%d mask=0x%x adec%llu-codec=%u open=%u started=%u codec-arg=%u bypass-arg=%u\n",
+@@ -466,7 +473,7 @@
+         return 0;
+     }
+     u32 matched_count = __atomic_add_fetch(&calls_matched, 1, __ATOMIC_RELAXED);
+-    __atomic_store_n(&matched_decoder, (u32)index, __ATOMIC_RELAXED);
++    __atomic_store_n(&matched_route, selected, __ATOMIC_RELAXED);
+     if (matched_count <= 5)
+         printk("\0016earc_route: pass match index=%llu codec-arg=%u bypass-arg=%u adec%llu-codec=%u\n",
+                (unsigned long long)index, (u32)regs->regs[2], (u32)regs->regs[3], (unsigned long long)index, codec);
+@@ -546,7 +553,8 @@
+ static int hd_status_prehandler(struct target_kprobe *p, struct target_pt_regs *regs) {
+     ed_u64 output = regs->regs[hdmi.hd_output_reg];
+     u32 event = (u32)regs->regs[earc_hd_codec_reg(&hdmi)], type = 0;
+-    u32 matched = __atomic_load_n(&matched_decoder, __ATOMIC_RELAXED);
++    u32 route = __atomic_load_n(&matched_route, __ATOMIC_RELAXED);
++    u32 matched = c5_slot(route);
+     ed_u32 codec[2];
+     ed_u8 started[2];
+     int decoder = -1, accept;
+@@ -558,10 +566,10 @@
+     __atomic_add_fetch(&hd_status_seen, 1, __ATOMIC_RELAXED);
+     if (output) {
+         type = *(volatile u32 *)(output + EARC_OUTPUT_TYPE_OFFSET);
+-        decoder = earc_hd_accept_decoder(event, type, matched, codec, started);
++        decoder = c5_output_status(event, type, route, codec, started);
+     }
+     accept = decoder >= 0;
+-    if (__atomic_add_fetch(accept ? &hd_accept_prints : &hd_status_prints, 1, __ATOMIC_RELAXED) <= (accept ? 5 : 8))
++    if (__atomic_add_fetch(accept ? &hd_accept_prints : &hd_status_prints, 1, __ATOMIC_RELAXED) <= (accept ? 32 : 8))
+         printk("\0016earc_route: hd status codec=%u output-type=%u matched=%d adec0-codec=%u started=%u adec1-codec=%u started=%u decoder=%d: %s\n",
+                event, type, matched <= 1 ? (int)matched : -1, codec[0], started[0], codec[1], started[1], decoder,
+                accept ? "accepted" : "stock");
+@@ -577,7 +585,7 @@
+     (void)p;
+     __atomic_add_fetch(&hd_name_seen, 1, __ATOMIC_RELAXED);
+     if (__atomic_add_fetch(substitute ? &hd_fix_prints : &hd_name_prints, 1, __ATOMIC_RELAXED) <= (substitute ? 5 : 8)) {
+-        u32 matched = __atomic_load_n(&matched_decoder, __ATOMIC_RELAXED);
++        u32 matched = c5_slot(__atomic_load_n(&matched_route, __ATOMIC_RELAXED));
+         printk("\0016earc_route: hd name codec=%llu entries=%u matched=%d: %s\n", (unsigned long long)index, hd_name_entries,
+                matched <= 1 ? (int)matched : -1, substitute ? "substituted" : "stock");
+     }
+@@ -801,10 +809,10 @@
+     int eligible;
+     for (index = 0; index < 32; index++) request[index] = 0;
+     mutex_lock(DECODER_LOCK);
+-    matched = __atomic_load_n(&matched_decoder, __ATOMIC_RELAXED);
++    matched = __atomic_load_n(&matched_route, __ATOMIC_RELAXED);
+     earc_adec_slot(&hdmi, decoder, &slot);
+     eligible = !APP_ROUTE() && INPUT_AT(decoder) &&
+-        earc_input_unmute(1, decoder, 1, matched, *(volatile u32 *)slot.codec,
++        c5_unmute(1, decoder, 1, matched, *(volatile u32 *)slot.codec,
+             *(volatile u8 *)slot.open, *(volatile u8 *)slot.started);
+     mutex_unlock(DECODER_LOCK);
+     if (eligible) {
+@@ -860,11 +868,12 @@
+     u64 request = regs->regs[1];
+     long *values;
+     struct earc_adec_slot slot;
+-    u32 matched = __atomic_load_n(&matched_decoder, __ATOMIC_RELAXED);
++    u32 route = __atomic_load_n(&matched_route, __ATOMIC_RELAXED);
++    u32 matched = c5_slot(route);
+     (void)probe;
+     if (!request || !earc_adec_slot(&hdmi, matched, &slot)) return 0;
+     values = (long *)(request + hdmi.mute_offset);
+-    if (earc_input_unmute(values[0], values[1], values[2], matched,
++    if (c5_unmute(values[0], values[1], values[2], route,
+         *(volatile u32 *)slot.codec, *(volatile u8 *)slot.open, *(volatile u8 *)slot.started)) {
+         values[2] = 0;
+         if (__atomic_add_fetch(&mute_fixes, 1, __ATOMIC_RELAXED) <= 8)

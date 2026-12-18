@@ -90,13 +90,13 @@ The optical mixer field remained 1 during DTS and read 0 during AC-3. The optica
 
 The first three sync trials stopped before the tones. LG had already counted a decoder start while the input was idle. Two more starts during acquisition exceeded the original limit of two for the entire session. Neither preparing the file earlier nor shortening the initial unframed silence eliminated this sequence.
 
-The supervisor now records up to one idle start before requesting playback. It requires an unclocked input, both decoders stopped and muted, isolated optical PCM and no prior driver action on the stream. Playback still allows at most two starts. Another start after acceptance ends the trial. The successful hardware run had zero idle starts and two playback starts, so the extra idle case still needs a live repeat. A unit test covers both cases.
+The first Optical-only supervisor allowed one idle start before requesting playback. It required an unclocked input, both decoders stopped and muted, isolated optical PCM and no prior driver action on the stream. The successful audible run had zero idle starts and two playback starts. The later resident trials below exercise startup after HDMI renegotiation.
 
 The source now sends verified silent DTS frames while waiting for the supervisor. After a quarter second of steady output the supervisor checks the decoder and fresh optical callback before releasing the tones. The final check requires 16 seconds of stability and the same callback. The successful run had one acceptance and the OPTIC callback followed 21 microseconds later. The Fedora clock recorded eight flashes. Their local rendering offsets ranged from 0.62 to 20.54 ms. These offsets exclude the television and receiver.
 
 The optical build passed 31 unit tests and Clippy with warnings denied. The 2,249 recorded decisions still matched on Linux, emulated ARM and the C5. The first two targets also rejected the 34 injected faults. After each hardware attempt the driver was absent, both source profiles matched the baseline, the TV's settings, database hashes and four HDMI profiles matched their original values, and NHK World was playing on HDMI 1 with PCM over eARC.
 
-The current test source only sends verified DTS core. LG's generated profile still advertises DTS-HD to Fedora on Optical. A general solution needs to limit the advertised formats by output and handle output changes before enabling arbitrary players.
+The initial Optical experiment used a controlled DTS core source. LG's generated profile still advertised DTS-HD to Fedora on Optical.
 
 ### Optical EDID comparison
 
@@ -107,7 +107,55 @@ Replacing just the audio block in the saved stock HDMI 3 profile reproduced the 
 | Reuse the ARC filter | `2c0957071507505707013d04c0` | Adds 48 kHz DTS core and removes LG's original MAT descriptor. |
 | Preserve the original descriptors | `2f0957071507505707013d04c0670407` | Adds only the 48 kHz DTS core descriptor. Leaves eight bytes of space in the CTA extension. |
 
-Both exclude DTS-HD and preserve every non-audio block. The second option changes fewer of LG's decisions. Neither candidate was sent to the TV. Whether the built-in profile can retain a per-input override through a sound output change is still open.
+Both exclude DTS-HD and preserve every non-audio block. We selected the second option for the resident tests because it keeps LG's original non-DTS descriptors.
+
+## Resident Optical and eARC
+
+One resident C module handles the two HDMI return modes and Optical. The C rule tests cover both decoder slots, unsupported combinations and stale output events. The two driver builds matched byte for byte. An unload check verified the eight original module references. The C5, Linux and emulated ARM replayed the same 2,249 ARC and eARC decisions from 19 recordings. Both offline builds stopped on all 34 injected errors. The recordings predate Optical support. Live Optical tests and separate policy tests exercise that path.
+
+The reference setup kept the eARC adapter connected on HDMI 2. The workstation controlled a silent HDMI 3 player and independently read EDID on both HDMI 1 and HDMI 3. Each trial checked the output menu, transmitter, decoder and driver status on the TV. These measurements do not establish receiver lock, audible continuity or lip sync. Direct ARC was checked offline in this round.
+
+### Results with the player stopped for each change
+
+| Step | C5 status | Stable interval | Decoder starts after request |
+|---|---|---:|---:|
+| Start on eARC | DTS-HD at 192 kHz | 3.37 s | 1 |
+| Switch to Optical | DTS core at 48 kHz | 3.38 s | 1 |
+| Close and reopen on Optical | DTS core at 48 kHz | 3.38 s | 2 |
+| Return to eARC | DTS-HD at 192 kHz | 3.38 s | 2 |
+
+One owner remained throughout. The C5 emitted four distinct output callbacks. The corresponding underflow counter stayed constant in each measured interval. It can increase between intervals while the player is closed. The TV can retain the last format and even a clock after the player closes. To reopen a starved stream the fixture requires a confirmed source shutdown and rising underflows. The next stream must produce new evidence.
+
+The selected input and the inactive source both returned the same core-only DTS audio block on Optical. The inactive profile preserved a prior speaker allocation, so the complete EDIDs differed. LG can expose its own broader profile briefly before the supervisor applies both overrides. The source waits for readback before selecting a format. An uncontrolled player may read the intermediate profile. The module rejects DTS-HD on the optical transmitter.
+
+During development LG restored an inactive port's control record but kept its Optical EDID. An explicit restore of that port recovered the original profile. The supervisor now checks the actual EDID, recognizes its own exact per-port override, verifies the eARC sink and republishes the matching eARC capabilities. Both sources read these back on the successful return. Cleanup also handles this retained profile after the driver has exited. All four EDIDs, source readbacks, sound menu, model setting, database hashes and PCM on HDMI 1 matched their baselines afterward.
+
+### Switching with a live DTS core stream
+
+The controlled player was still sending core when the supervisor requested each sound change. Once LG accepted the request, the player closed and waited for source readback before reopening. The test exercised driver residency and format recovery. A continuous audio path across the interruption and an arbitrary player's own recovery behavior remain untested.
+
+The same driver completed the 55.65-second trial with 2,019 samples and six verified status events.
+
+| Event | Evidence |
+|---|---|
+| 1 | Initial eARC core stream at 48 kHz. |
+| 2 | Last frames of the previous stream reached Optical 263 ms after the menu request. HDMI 3 dropped its connection signal briefly. |
+| 3 | Fresh Optical core stream after both sources read back the filtered profiles. |
+| 4 | A second independent Optical lock after the source closed. The C5 still reported DTS, 48 kHz and nonzero clocks while the transmitter ran out of data. |
+| 5 | Final frames reached HDMI return 256 ms after the return request. |
+| 6 | Fresh eARC core stream at 48 kHz after both source profiles recovered. |
+
+Each new stream had at least 3.37 seconds with a stable underflow count. The profile checks completed 5.63 seconds after the switch to Optical and 8.19 seconds after the switch to eARC. These times include deliberate waits in the test. They are neither lip-sync offsets nor seamless playback times.
+
+The first live attempts exposed three reasons to stop. The source link can pulse during an early callback. LG can issue seven routing matches in one sample. The upstream diagnostic also omits acceptance messages after the fifth. The supervisor requires the previous core stream, the same decoder and the target transmitter's callback to classify the early event. It waits for both connections before proceeding. Only a recent core handover can use the eight-match sample limit. The normal limit stays at five. The C module records up to 32 acceptances. Recompiling the logging change altered one byte of executable code. A repeat with the player stopped during changes also recovered DTS-HD on eARC.
+
+### Optical startup
+
+Selecting an input and updating its profile can start the decoder before the player is open. The C5 can retain a DTS label and a muted decoder with no sample rate or HDMI clock. The startup check separates up to four idle starts from at most two attempts to acquire the new stream. It requires a known profile, no previous accepted event, bounded counters, a new match and a fresh optical callback. Any further decoder start after acceptance ends the test.
+
+Two standalone silent runs reached this stale state with one idle start. The first had no prior routing matches. After the source opened, the C5 reported one new start, a core acceptance and a matching Optical callback 18 microseconds later. It held DTS at 48 kHz for 16.077 seconds with no increase in the underflow count. The final run began with two prior routing matches and zero acceptances. It acquired a new lock and held it for 16.013 seconds. Settings and both source profiles returned to their original state. Startup here means opening an HDMI stream. These tests do not install a boot service or power cycle the TV.
+
+The final Rust build passed 37 unit tests and Clippy with warnings denied. Rebuilding the staged Rust sources in a fresh directory produced the same ARM executable as the live switch and final startup checks. The stopped-player DTS-HD checks preceded the last adjustment to the live core handover limit.
 
 ## Limits
 

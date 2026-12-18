@@ -10,6 +10,9 @@ use std::sync::{
 use std::thread::{self, JoinHandle};
 
 pub(super) fn scoped(last: &Stats, c: &Stats, hd: bool) -> Result<()> {
+    check_deltas(last, c, hd, false)
+}
+fn check_deltas(last: &Stats, c: &Stats, hd: bool, transition: bool) -> Result<()> {
     for (k, v) in [
         ("mode", 7),
         ("gate_open", 1),
@@ -28,7 +31,7 @@ pub(super) fn scoped(last: &Stats, c: &Stats, hd: bool) -> Result<()> {
     }
     for (k, limit) in [
         ("input_starts", 1),
-        ("calls_matched", 5),
+        ("calls_matched", if hd && transition { 8 } else { 5 }),
         ("mute_fixes", 8),
         ("hd_status_accepts", 1),
         ("hd_name_fixes", u64::from(hd)),
@@ -42,6 +45,23 @@ pub(super) fn scoped(last: &Stats, c: &Stats, hd: bool) -> Result<()> {
         "HD label count",
     )
 }
+#[derive(Clone, Copy)]
+struct CoreSample {
+    at: u64,
+    accepts: u64,
+    starts: u64,
+    optical: bool,
+}
+impl CoreSample {
+    fn changing(self, end: u64, active: bool, accepts: u64, starts: u64) -> bool {
+        !active
+            && end.checked_sub(self.at).is_some_and(|age| age < 1_500_000)
+            && self.accepts > 0
+            && self.accepts == accepts
+            && self.starts == starts
+    }
+}
+
 struct Sampler {
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<Result<usize>>>,
@@ -60,16 +80,29 @@ impl Sampler {
                 let mut last = counters()?;
                 let mut n = 0;
                 let mut outage = None;
+                let mut core:Option<CoreSample> = None;
+                let mut crossing = None;
                 while !done.load(Ordering::Acquire) {
                     let c = counters()?;
                     check(owner()? == id, "sampler ownership")?;
-                    scoped(&last, &c, hd)?;
+                    let frame = Frame::read(3)?;
+                    // A measured core handover can issue seven routing
+                    // matches in one sample. Keep the 12-match outage cap
+                    // and all acceptance, decoder, mute and time limits.
+                    let switching=core.is_some_and(|s|s.changing(frame.end,
+                        if s.optical { optical::isolated(&frame) } else { frame.output(true) },
+                        last["hd_status_accepts"],c["input_starts"]));
+                    if let Err(error)=check_deltas(&last,&c,hd,switching){
+                        report(&json!({"sample_error":error,"switching":switching,"last":last,"stats":c,"frame":frame}))?;
+                        return Err(error)
+                    }
                     if !hd {
                         tx.try_send((now(), c.clone()))
                             .map_err(|_| "ARC sampler backlog")?;
                     }
-                    let frame = Frame::read(3)?;
-                    if hd && !frame.output(true) {
+                    let optic =
+                        optical::isolated(&frame) && optical_profile::limited(3, &frame.edid);
+                    if hd && !frame.output(true) && !optic {
                         let (start, base) = outage.get_or_insert_with(|| (now(), last.clone()));
                         check(now() - *start < 16_000_000, "output transition deadline")?;
                         for (name, max) in [
@@ -84,17 +117,41 @@ impl Sampler {
                             )?
                         }
                         if c["hd_status_accepts"] > base["hd_status_accepts"] {
-                            check(
-                                frame.clocked()
-                                    && frame.edid == profile::NEW3
-                                    && frame.outputs.2[..3] == ["1", "1", "0"]
-                                    && frame.outputs.1[..4] == ["0", "0", "0", "1"]
-                                    && pins()? == [1, 1],
-                                "unexpected status during diversion",
-                            )?;
+                            // A playing core stream may be routed to the other
+                            // transmitter before LG replaces the EDID. Permit
+                            // one candidate from that decoder. The controller
+                            // must still verify the exact callback in the log.
+                            let levels=pins()?;
+                            if core.is_some_and(|s| {
+                                s.changing(frame.end,false,base["hd_status_accepts"],c["input_starts"])
+                            }) && levels[1]==1
+                            {
+                                if crossing.is_none(){
+                                    report(&json!({"early_core":c["hd_status_accepts"],"pins":levels,"frame":frame}))?;
+                                }
+                                crossing = Some(c["hd_status_accepts"]);
+                            }
+                            let expected = (crossing == Some(c["hd_status_accepts"]) && levels[1]==1)
+                                    || (frame.clocked()
+                                        && frame.edid == profile::NEW3
+                                        && frame.outputs.2[..3] == ["1", "1", "0"]
+                                        && frame.outputs.1[..4] == ["0", "0", "0", "1"]
+                                        && levels == [1, 1]);
+                            if !expected {
+                                report(&json!({"unexpected_switch":c,"pins":levels,"baseline":base,"frame":frame}))?;
+                                return Err("unexpected status during diversion")
+                            }
                         }
                     } else {
                         outage = None;
+                        crossing = None;
+                        if hd
+                            && optical::input_owner(&frame, 3, "DTS")
+                            && ((optic && frame.outputs.1[4] == "Pass-Through")
+                                || (frame.output(true) && frame.outputs.2[3] == "Pass-Through"))
+                        {
+                            core = Some(CoreSample{at:frame.end,accepts:c["hd_status_accepts"],starts:c["input_starts"],optical:optic});
+                        }
                     }
                     last = c;
                     n += 1;
@@ -140,6 +197,14 @@ pub(super) struct Engine<'a> {
     beats: u64,
 }
 impl Engine<'_> {
+    pub(super) fn boundary_status(&mut self, count: u64) -> Result<()> {
+        let session = self.policy.as_mut().ok_or("missing resident policy")?;
+        check(
+            session.counts[1] == count && self.base.enhanced,
+            "output switch count",
+        )?;
+        session.e.boundary(count)
+    }
     pub fn event(&mut self, op: &str, mut data: Value) -> Result<Value> {
         self.sampler.healthy()?;
         data["at"] = json!(now());
@@ -591,6 +656,7 @@ impl Engine<'_> {
 }
 #[derive(PartialEq)]
 enum Plan {
+    Outputs(bool),
     Menu(guard::Excursion),
     Clip,
     Switch,
@@ -645,6 +711,17 @@ pub(super) fn watch(
 ) -> Result<()> {
     run(base, id, start, p, d, Plan::Resident)
 }
+pub(super) fn outputs(
+    base: &Snapshot,
+    id: u64,
+    start: u64,
+    p: &mut guard::Guard,
+    d: &mut guard::Guard,
+    playing: bool,
+) -> Result<()> {
+    check(base.enhanced, "eARC return required")?;
+    run(base, id, start, p, d, Plan::Outputs(playing))
+}
 fn run(
     base: &Snapshot,
     id: u64,
@@ -678,7 +755,9 @@ fn run(
         },
     )?;
     engine.stats()?;
-    let result = if plan == Plan::Resident {
+    let result = if let Plan::Outputs(playing) = plan {
+        resident::exercise(&mut engine, &rx, playing)
+    } else if plan == Plan::Resident {
         resident::monitor(&mut engine, &rx, false, false)
     } else {
         engine.clip(&rx, plan)
@@ -690,4 +769,56 @@ fn run(
     let count = counts?;
     report(&json!({"counter_samples":count,"session_us":now()-engine.start}))?;
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn routing_burst_requires_a_recent_core_handover() {
+        let s = CoreSample {
+            at: 2_000_000,
+            accepts: 1,
+            starts: 2,
+            optical: false,
+        };
+        assert!(s.changing(2_267_000, false, 1, 2));
+        assert!(!s.changing(2_267_000, true, 1, 2));
+        assert!(!s.changing(2_267_000, false, 2, 2));
+        assert!(!s.changing(2_267_000, false, 1, 3));
+        assert!(!s.changing(3_500_000, false, 1, 2));
+        let c: Stats = [
+            ("mode", 7),
+            ("gate_open", 1),
+            ("gate_opened_by_us", 1),
+            ("selftest_passed", 1),
+            ("probe_registered", 1),
+            ("input_probes_registered", 2),
+            ("hd_probes_registered", 2),
+            ("mute_registered", 1),
+            ("app_route", 0),
+            ("app_overrides", 0),
+            ("mix_clears", 0),
+            ("format_changes", 0),
+            ("input_starts", 2),
+            ("hd_status_accepts", 1),
+            ("calls_matched", 8),
+            ("mute_fixes", 4),
+            ("hd_name_fixes", 0),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        let mut next = c.clone();
+        next.insert("calls_matched".to_string(), 15);
+        next.insert("hd_status_accepts".to_string(), 2);
+        assert!(check_deltas(&c, &next, true, true).is_ok());
+        assert!(scoped(&c, &next, true).is_err());
+        assert!(check_deltas(&c, &next, false, true).is_err());
+        next.insert("calls_matched".to_string(), 17);
+        assert!(check_deltas(&c, &next, true, true).is_err());
+        next.insert("calls_matched".to_string(), 15);
+        next.insert("hd_status_accepts".to_string(), 3);
+        assert!(check_deltas(&c, &next, true, true).is_err());
+    }
 }

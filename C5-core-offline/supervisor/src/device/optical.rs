@@ -2,7 +2,7 @@
 //! remains physically connected and must be quiet before sampling S/PDIF.
 use super::*;
 
-const OPTICAL: [&str; 5] = [
+pub(super) const OPTICAL: [&str; 5] = [
     "external_optical",
     "passThrough",
     "on",
@@ -10,7 +10,7 @@ const OPTICAL: [&str; 5] = [
     "bitstream",
 ];
 
-fn history() -> Result<String> {
+pub(super) fn history() -> Result<String> {
     let r = luna(
         "menu",
         json!({"category":"sound","keys":["prevSoundOutput"]}),
@@ -26,7 +26,7 @@ fn history() -> Result<String> {
         .map(str::to_owned)
         .ok_or("unknown previous output")
 }
-fn select(outbound: bool) -> Result<()> {
+pub(super) fn select(outbound: bool) -> Result<()> {
     let (from, to) = if outbound {
         (ORDINARY, OPTICAL)
     } else {
@@ -40,7 +40,10 @@ fn select(outbound: bool) -> Result<()> {
     Ok(())
 }
 fn restore(previous: &str) -> Result<()> {
-    // The watchdog owns only these two settings, plus the lab input switch.
+    // Even if a selector read or release fails, return to the receiver.
+    // LG regenerates the profiles there. Final state is checked separately.
+    let release = optical_profile::withdraw();
+    // Restore the measured selectors and the original lab menu and input.
     for _ in 0..5 {
         if let Ok(m) = menu() {
             if m == ORDINARY {
@@ -66,6 +69,7 @@ fn restore(previous: &str) -> Result<()> {
         )?;
         sleep(400);
     }
+    release?;
     check(
         history()? == previous && menu()? == ORDINARY,
         "optical history readback",
@@ -87,13 +91,13 @@ pub(super) fn watchdog() -> Result<()> {
     guard::say("restored")
 }
 
-fn isolated(f: &Frame) -> bool {
+pub(super) fn isolated(f: &Frame) -> bool {
     f.outputs.1[..4] == ["1", "1", "1", "0"]
         && f.outputs.2[..3] == ["0", "0", "1"]
         && f.outputs.3[0] == "Off"
         && f.arc_on == "0"
 }
-fn read_counter(f: &Frame) -> Result<u64> {
+pub(super) fn read_counter(f: &Frame) -> Result<u64> {
     f.optic_fields["underflow"]
         .as_str()
         .and_then(|s| s.parse().ok())
@@ -128,7 +132,7 @@ fn callback(lines: &[String], start: u64, end: u64, label: &str) -> Result<u64> 
     matched.ok_or("no current optical callback")
 }
 const REDUCED3: &str = "08cd84dc0e43740cb014213995a46cb130e30e083e9f15ff593089e5e699f415";
-fn input_owner(f: &Frame, port: usize, codec: &str) -> bool {
+pub(super) fn input_owner(f: &Frame, port: usize, codec: &str) -> bool {
     let Ok(p) = driver_index(port) else {
         return false;
     };
@@ -143,7 +147,7 @@ fn input_owner(f: &Frame, port: usize, codec: &str) -> bool {
         && f.hdmi[2..4] == [codec, "48000"]
         && f.clocked()
 }
-fn wait_optical(g: &mut guard::Guard) -> Result<()> {
+pub(super) fn wait_optical(g: &mut guard::Guard) -> Result<()> {
     let t = now();
     loop {
         check(now() - t < 11_000_000, "optical input negotiation")?;
@@ -306,9 +310,13 @@ pub(super) fn control(dolby: bool) -> Result<()> {
     outcome
 }
 
-// Controlled Fedora source only. LG's broad template includes HD even
-// here. The S/PDIF driver and the lab player only accept the core.
-fn verify_core(lines: &[String], window: (u64, u64), slot: usize, count: u64) -> Result<u64> {
+// Check the event number as well as the stock field printed as ???.
+pub(super) fn verify_core(
+    lines: &[String],
+    window: (u64, u64),
+    slot: usize,
+    count: u64,
+) -> Result<u64> {
     let (at, end) = window;
     check(
         at < end && slot <= 1 && (1..=2).contains(&count) && lines.len() <= 1024,
@@ -359,35 +367,58 @@ fn verify_core(lines: &[String], window: (u64, u64), slot: usize, count: u64) ->
     Ok(t)
 }
 
-const TRIAL3: &str = "0012be7a31ff7b1c5043535c287808c14414e1495b950f03fef47bcd934fea3e";
-// LG may start and stop an idle decoder when selecting the input. Count
-// that once, before requesting the source, never during stream acquisition.
+const TRIAL3: &str = optical_profile::TARGET[1];
+// One input selection and two HDMI renegotiations can start a decoder
+// before the first frame. A stale DTS name and a decoder match can survive
+// a hotplug. Neither counts as evidence for the new source.
 fn quiet_starts(f: &Frame, c: &crate::Stats) -> Result<u64> {
     let idle = *c.get("input_starts").ok_or("missing starts")?;
+    let quiet = f.hdmi == ["1", "0", "NO_AUDIO", "0", "0", "0"]
+        && f.decoders.iter().all(|d| d[1..3] == ["0", "1"]);
+    let source = format!("HDMI_PORT{}", driver_index(3)?);
+    let stale_muted = f.hdmi[2] == "DTS"
+        && f.outputs.1[4] == "PCM"
+        && f.decoders.iter().all(|d| d[2] == "1")
+        && f.decoders
+            .iter()
+            .any(|d| d[1] == "1" && matches!(d[3].as_str(), "UNKNOWN" | "DTS"));
+    let latched = f.hdmi[0] == "1"
+        && f.hdmi[3..] == ["0", "0", "0"]
+        && matches!(
+            f.hdmi[2].as_str(),
+            "DTS" | "PCM" | "NO_AUDIO" | "DEFAULT" | "UNKNOWN"
+        )
+        && f.decoders
+            .iter()
+            .filter(|d| d[1] == "1")
+            .all(|d| d[0] == source && d[5] == "1")
+        && f.decoders.iter().filter(|d| d[1] == "1").count() <= 1;
     check(
-        idle <= 1
+        idle <= 4
             && f.edid == TRIAL3
-            && f.hdmi == ["1", "0", "NO_AUDIO", "0", "0", "0"]
             && f.decoders.len() == 2
-            && f.decoders.iter().all(|d| d[1..3] == ["0", "1"])
             && isolated(f)
-            && f.outputs.1[4] == "PCM"
+            && (quiet
+                || (latched
+                    && idle > 0
+                    && (stale_muted || c.get("calls_matched").is_some_and(|v| *v > 0))))
+            && matches!(f.outputs.1[4].as_str(), "PCM" | "Pass-Through")
+            && c.get("hd_status_accepts") == Some(&0)
             && [
                 "calls_matched",
-                "hd_status_accepts",
                 "input_properties",
                 "mute_fixes",
                 "overrides",
             ]
             .iter()
-            .all(|&k| c.get(k) == Some(&0)),
+            .all(|&k| c.get(k).is_some_and(|v| *v <= idle * 4)),
         "optical input not idle",
     )?;
     Ok(idle)
 }
 
 fn valid_starts(idle: u64, prior: u64, total: u64, locked: bool) -> bool {
-    idle <= 1 && idle <= prior && prior <= total && total <= idle + 2 && (!locked || total == prior)
+    idle <= 4 && idle <= prior && prior <= total && total <= idle + 2 && (!locked || total == prior)
 }
 
 struct Trial<'a> {
@@ -396,7 +427,8 @@ struct Trial<'a> {
     driver: &'a mut guard::Guard,
     sound: &'a mut guard::Guard,
     last: crate::Stats,
-    idle_starts: u64,
+    idle_starts: Option<u64>,
+    idle_matches: u64,
 }
 impl Trial<'_> {
     fn check_active(&mut self) -> Result<()> {
@@ -406,13 +438,24 @@ impl Trial<'_> {
         )?;
         let c = counters()?;
         live::scoped(&self.last, &c, false)?;
+        let starts = c["input_starts"];
+        if self.last.get("input_starts") != Some(&starts) {
+            report(
+                &json!({"optical_starts":starts,"baseline":self.idle_starts,"accepts":c["hd_status_accepts"],"matches":c["calls_matched"]}),
+            )?;
+        }
         check(
-            valid_starts(
-                self.idle_starts,
-                self.last.get("input_starts").copied().unwrap_or(0),
-                c["input_starts"],
-                self.last.get("hd_status_accepts").is_some_and(|v| *v != 0),
-            ) && c["calls_matched"] <= 8
+            self.idle_starts.map_or_else(
+                || starts <= 4 && c["hd_status_accepts"] == 0,
+                |idle| {
+                    valid_starts(
+                        idle,
+                        self.last.get("input_starts").copied().unwrap_or(0),
+                        c["input_starts"],
+                        self.last.get("hd_status_accepts").is_some_and(|v| *v != 0),
+                    )
+                },
+            ) && c["calls_matched"] <= self.idle_matches + 8
                 && c["mute_fixes"] <= 10
                 && c["hd_status_accepts"] <= 2
                 && c["hd_status_seen"] <= 9,
@@ -433,7 +476,7 @@ pub(super) fn route_guard() -> Result<()> {
     system()?;
     let previous = guard::sound_history()?;
     check(
-        foreground()? == "1"
+        matches!(foreground()?.as_str(), "1" | "3")
             && menu()? == ORDINARY
             && receiver()?.0
             && model()? == profile::TRIAL
@@ -445,7 +488,7 @@ pub(super) fn route_guard() -> Result<()> {
     let rx = guard::receive(std::io::stdin())?;
     guard::armed(&rx)?;
     let start = now();
-    let _ = guard::await_release(&rx, start, start + 42_000_000, 8_500_000);
+    let _ = guard::await_release(&rx, start, start + 94_000_000, 9_500_000);
     restore(&previous)?;
     guard::say("restored")
 }
@@ -456,7 +499,7 @@ fn acquiring(codec: &str, rate: &str, age: u64, started: bool) -> bool {
         && matches!(rate, "0" | "48000")
         && matches!(codec, "NO_AUDIO" | "UNKNOWN" | "DEFAULT" | "PCM")
 }
-fn dts_window(t: &mut Trial<'_>) -> Result<()> {
+fn dts_window(t: &mut Trial<'_>, base: &Snapshot) -> Result<()> {
     let rx = guard::receive(std::io::stdin())?;
     t.beat()?;
     select(true)?;
@@ -475,6 +518,8 @@ fn dts_window(t: &mut Trial<'_>) -> Result<()> {
     }
     t.beat()?;
     profile::launch(3)?;
+    sleep(2200);
+    optical_profile::constrain(base, t.id, || t.beat())?;
     let switch = now();
     let mut seen = None;
     loop {
@@ -505,12 +550,13 @@ fn dts_window(t: &mut Trial<'_>) -> Result<()> {
     let before = t.last["input_starts"];
     let quiet = Frame::read(3)?;
     t.beat()?;
+    report(&json!({"frame":quiet,"controls":controls()?,"ports":ports()?,"stats":t.last}))?;
     check(
         quiet.owner == t.id && before == t.last["input_starts"],
         "optical start during idle check",
     )?;
-    t.idle_starts = quiet_starts(&quiet, &t.last)?;
-    report(&json!({"frame":quiet,"controls":controls()?,"ports":ports()?,"stats":t.last}))?;
+    t.idle_starts = Some(quiet_starts(&quiet, &t.last)?);
+    t.idle_matches = t.last["calls_matched"];
     let at = now();
     report(&json!({"request":"source","codec":"DTS","target":TRIAL3}))?;
     check(
@@ -562,7 +608,7 @@ fn dts_window(t: &mut Trial<'_>) -> Result<()> {
             if input_owner(&f, 3, "DTS")
                 && f.outputs.1[4] == "Pass-Through"
                 && accepts > 0
-                && t.last["calls_matched"] > 0
+                && t.last["calls_matched"] > t.idle_matches
             {
                 let slot = f
                     .decoders
@@ -635,9 +681,10 @@ pub(super) fn probe() -> Result<()> {
             profile: mg,
             sound: &mut g,
             last: crate::Stats::new(),
-            idle_starts: 0,
+            idle_starts: None,
+            idle_matches: 0,
         };
-        let result = dts_window(&mut trial);
+        let result = dts_window(&mut trial, base);
         // A source whose host disappeared expires independently in five seconds.
         if result.is_err() {
             sleep(5350)
@@ -702,12 +749,25 @@ mod tests {
         assert_eq!(quiet_starts(&f, &c), Ok(1));
         for key in c.keys() {
             let mut other = c.clone();
-            *other.get_mut(key).unwrap() += 1;
+            *other.get_mut(key).unwrap() += 5;
             assert!(quiet_starts(&f, &other).is_err());
         }
         let mut running = f.clone();
         running.decoders[0][1] = "1".into();
         assert!(quiet_starts(&running, &c).is_err());
+        let mut stale = c.clone();
+        stale.insert("calls_matched".into(), 2);
+        running.hdmi = ["1", "1", "DTS", "0", "0", "0"].map(str::to_owned);
+        running.decoders[0][3] = "UNKNOWN".into();
+        assert_eq!(quiet_starts(&running, &c), Ok(1));
+        running.decoders[0][2] = "0".into();
+        assert!(quiet_starts(&running, &c).is_err());
+        assert_eq!(quiet_starts(&running, &stale), Ok(1));
+        stale.insert("hd_status_accepts".into(), 1);
+        assert!(quiet_starts(&running, &stale).is_err());
+        stale.insert("hd_status_accepts".into(), 0);
+        running.hdmi[4] = "5184".into();
+        assert!(quiet_starts(&running, &stale).is_err());
         f.hdmi[3] = "48000".into();
         assert!(quiet_starts(&f, &c).is_err());
         assert!(valid_starts(0, 1, 2, false));
@@ -716,7 +776,9 @@ mod tests {
         assert!(!valid_starts(1, 2, 3, true));
         assert!(!valid_starts(1, 3, 4, false));
         assert!(!valid_starts(0, 2, 3, false));
-        assert!(!valid_starts(2, 2, 3, false));
+        assert!(valid_starts(3, 4, 5, false));
+        assert!(!valid_starts(3, 5, 6, false));
+        assert!(!valid_starts(5, 5, 6, false));
     }
     #[test]
     fn optical_and_arc_must_be_exclusive() {

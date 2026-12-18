@@ -1,7 +1,9 @@
 //! Classify changes first. No audio mixer is written. A user's later source
 //! or output choice always takes precedence over automatic reconnection.
 use super::live::Engine;
+mod outputs;
 use super::*;
+pub(super) use outputs::exercise;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -474,6 +476,8 @@ pub(super) fn monitor(
     let mut gap: Option<Gap> = None;
     let mut since = if cycle { now() } else { e.start };
     let mut provisional = None;
+    let mut optical_source = None;
+    let mut last_core = None;
     let mut previous_port = if cycle { "3" } else { "1" }.to_owned();
     let mut protection = None;
     let mut previous = None;
@@ -546,6 +550,32 @@ pub(super) fn monitor(
         } else {
             route.away()
         };
+        if !cycle && route.pins == [1, 1] && matches!(route.port.as_str(), "1" | "3") {
+            let p = if route.port == "1" { 1 } else { 3 };
+            let optical_now = route.menu == optical::OPTICAL;
+            if count == seen
+                && seen > 0
+                && optical::input_owner(&f, p, "DTS")
+                && ((optical_now && optical::isolated(&f) && f.outputs.1[4] == "Pass-Through")
+                    || (route.menu == ORDINARY
+                        && f.output(true)
+                        && f.outputs.2[3] == "Pass-Through"))
+            {
+                last_core = Some((f.end, outputs::slot(&f, p)?, p, optical_now, seen));
+            } else if count > seen && (optical_now || route.menu == ORDINARY) {
+                if let Some((at, slot, old_port, from, n)) = last_core.take() {
+                    if p == old_port && from != optical_now && n == seen && f.end - at < 1_500_000 {
+                        outputs::consume_crossing(e, at, slot, optical_now, count)?;
+                        seen = count;
+                        since = now();
+                        provisional = None;
+                        if let Some(g) = gap.as_mut() {
+                            g.count = count
+                        }
+                    }
+                }
+            }
+        }
         if let Some(kind) = away {
             if gap.is_none() {
                 let mut job = Gap::new(kind, route.at, seen);
@@ -558,6 +588,60 @@ pub(super) fn monitor(
         }
         if let Some(g) = gap.as_mut() {
             g.detour(&route);
+            if !cycle
+                && g.kind == Away::Optical
+                && away == Some(Away::Optical)
+                && route.pins == [1, 1]
+                && matches!(route.port.as_str(), "1" | "3")
+                && optical::isolated(&f)
+            {
+                let port = if route.port == "1" { 1 } else { 3 };
+                let links = ports()?;
+                if !optical_profile::limited(1, &links[0])
+                    || !optical_profile::limited(3, &links[2])
+                {
+                    check(
+                        count == seen && g.count == seen && now() - g.since < 12_000_000,
+                        "unqualified optical transition",
+                    )?;
+                    if now() - g.since >= 650_000 {
+                        outputs::prepare(e, || Ok(()))?;
+                        report(&json!({"optical_profile":true,"owner":e.id}))?;
+                        optical_source = Some((port, now()));
+                        last = now();
+                    }
+                    e.beat()?;
+                    sleep(105);
+                    continue;
+                }
+                if optical_source.is_none_or(|(p, _)| p != port) {
+                    optical_source = Some((port, g.since));
+                }
+                if count > seen {
+                    let since = optical_source.ok_or("no optical source")?.1;
+                    let t = *provisional.get_or_insert(now());
+                    check(now() - t < 1_500_000, "unverified optical callback")?;
+                    if optical::input_owner(&f, port, "DTS")
+                        && f.outputs.1[4] == "Pass-Through"
+                        && now() - t > 180_000
+                    {
+                        let cb = outputs::optical_proof(e, &f, port, since, count)?;
+                        optical_source = Some((port, cb));
+                        seen = count;
+                        g.count = count;
+                        provisional = None;
+                    }
+                } else {
+                    check(
+                        !f.clocked() || !matches!(f.hdmi[2].as_str(), "DTS_HD" | "DTS_HD_HRA"),
+                        "HD on optical input",
+                    )?;
+                    e.beat()?;
+                }
+                sleep(95);
+                continue;
+            }
+            optical_source = None;
             if !g.cancelled {
                 g.reconnect(&route, &f)?;
             }
@@ -585,6 +669,16 @@ pub(super) fn monitor(
                 continue;
             }
             g.returned.get_or_insert(route.at);
+            if g.kind == Away::Optical
+                && route.menu == ORDINARY
+                && route.pins == [1, 1]
+                && f.output(true)
+                && receiver().is_ok_and(|r| r.0)
+                && outputs::rejoin(e)?
+            {
+                last = now();
+                continue;
+            }
             if g.kind == Away::Earc && !g.cancelled && seen == g.count {
                 if !g.pre_activate(e, &route, &f, count)? {
                     sleep(35);

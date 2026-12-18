@@ -1,4 +1,4 @@
-//! Separate pins for the original HDMI return and optical-only audio modules.
+//! A single pinned audio image handles HDMI return and Optical.
 //! Corresponding loader: josippapez/dts_restore_plus 4b960096, webos25/kmod.
 //! Nothing accepts an external module name, function, offset or mode number.
 use super::*;
@@ -7,44 +7,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 const DRIVER: &str = "earc_route-5.4.ko";
-#[cfg(test)]
-#[test]
-fn optical_image_is_scoped_to_the_optical_trial() {
-    assert_ne!(IMAGE, OPTICAL_IMAGE);
-    for mode in [
-        "--c5-optical-driver-guard",
-        "--c5-optical-dts",
-        "--c5-optical-audit",
-    ] {
-        assert_eq!(expected(mode), OPTICAL_IMAGE);
-    }
-    for mode in [
-        "--c5-optical-ac3",
-        "--c5-optical-pcm",
-        "--c5-arc-auto",
-        "--c5-driver-guard",
-        "--c5-trial",
-        "--c5-audit",
-        "--c5-pcm",
-    ] {
-        assert_eq!(expected(mode), IMAGE);
-    }
-}
-const IMAGE: &str = "63b4cca45ce12e704c24d754469bd2841dcc4cbec59432fe7d11c8e61677df55";
-const OPTICAL_IMAGE: &str = "53c46479d753f9d835a1fe3ca5971cf7b4414fe44845adc2da67d1edd344f033";
-fn expected(mode: &str) -> &'static str {
-    match mode {
-        "--c5-optical-dts" | "--c5-optical-driver-guard" | "--c5-optical-audit" => OPTICAL_IMAGE,
-        _ => IMAGE,
-    }
-}
-pub(super) fn guard_mode() -> &'static str {
-    if std::env::args().nth(1).as_deref() == Some("--c5-optical-dts") {
-        "--c5-optical-driver-guard"
-    } else {
-        "--c5-driver-guard"
-    }
-}
+const IMAGE: &str = "3781a20533591f38c6e2565b89db7c4bd36d368e19b2c532d1afe850b2b7c438";
 // Pinned after the eight stock ELF verifications. Require exact files on this
 // single software build instead of assuming a compatible kernel layout.
 const STOCK: [(&str, &str); 8] = [
@@ -198,8 +161,7 @@ fn checked_image() -> Result<()> {
     )?;
     check(
         std::fs::symlink_metadata(DRIVER).is_ok_and(|f| f.is_file())
-            && sha(&raw(DRIVER, 2_000_000)?)
-                == expected(&std::env::args().nth(1).ok_or("no driver mode")?),
+            && sha(&raw(DRIVER, 2_000_000)?) == IMAGE,
         "wrong audio image",
     )
 }
