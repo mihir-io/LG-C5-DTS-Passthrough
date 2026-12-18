@@ -35,6 +35,8 @@ pub(super) struct Frame {
     pub outputs: (u64, [String; 8], [String; 6], [String; 3]),
     pub arc_on: String,
     pub arc_fields: Value,
+    #[serde(default)]
+    pub optic_fields: Value,
     pub edid: String,
     pub input1: String,
 }
@@ -96,6 +98,8 @@ impl Frame {
         )?;
         let earc = fields(&s, "[EARC]", ["EArcOnOff", "Codec_type", "Channel_num"])?;
         let [arc_on, underflow] = fields(&s, "[ARC]", ["ArcOnOff", "Underflow"])?;
+        let [mode, optical_underflow, mix] =
+            fields(&s, "[OPTIC]", ["OpticMode", "Underflow", "Mix_option"])?;
         let input1 = edid(1)?;
         let edid = if port == 1 {
             input1.clone()
@@ -114,6 +118,7 @@ impl Frame {
             outputs: (stamp, opt, arc, earc),
             arc_on,
             arc_fields: json!({"Underflow":underflow}),
+            optic_fields: json!({"mode":mode,"underflow":optical_underflow,"mix":mix}),
             edid,
             input1,
         })

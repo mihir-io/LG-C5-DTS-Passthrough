@@ -9,7 +9,7 @@ use std::sync::{
 };
 use std::thread::{self, JoinHandle};
 
-fn scoped(last: &Stats, c: &Stats, hd: bool) -> Result<()> {
+pub(super) fn scoped(last: &Stats, c: &Stats, hd: bool) -> Result<()> {
     for (k, v) in [
         ("mode", 7),
         ("gate_open", 1),

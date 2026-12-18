@@ -71,10 +71,15 @@ impl Guard {
         )
     }
 }
-fn say(s: &str) -> Result<()> {
+pub(super) fn say(s: &str) -> Result<()> {
     writeln!(std::io::stdout().lock(), "{s}").map_err(|_| "watchdog stdout")
 }
-fn await_release(rx: &Receiver<String>, start: u64, hard: u64, period: u64) -> &'static str {
+pub(super) fn await_release(
+    rx: &Receiver<String>,
+    start: u64,
+    hard: u64,
+    period: u64,
+) -> &'static str {
     let mut deadline = start + period;
     loop {
         let t = now();
@@ -132,7 +137,7 @@ pub(super) fn rehearse() -> Result<()> {
     report(&json!({"recovery":outcomes}))
 }
 
-fn armed(rx: &Receiver<String>) -> Result<()> {
+pub(super) fn armed(rx: &Receiver<String>) -> Result<()> {
     say("ready")?;
     check(
         rx.recv_timeout(Duration::from_secs(4)).as_deref() == Ok("armed"),

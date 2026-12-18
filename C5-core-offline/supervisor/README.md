@@ -1,6 +1,6 @@
 # C5 ARC and eARC supervisor
 
-One Rust executable handles device observations, audio decisions, driver control and recovery on the test C5. The audio driver is [upstream C](../../upstream/README.md). The crate forbids unsafe Rust in its own sources. That check covers neither dependencies nor the kernel or driver.
+One Rust executable handles device observations, audio decisions, driver control and recovery on the test C5. The audio driver is [upstream C](../../upstream/README.md) for the HDMI return channel. A [separate optical test build](../optical/README.md) narrows its decisions to DTS core on the optical transmitter. The crate forbids unsafe Rust in its own sources. That check covers neither dependencies nor the kernel or driver.
 
 This is a bounded experiment for one firmware build, HDMI layout and set of measured receiver profiles. A workstation coordinates the external sources and checks the result. Nothing starts at boot. The active experiment temporarily changes a flash-backed LG model setting. Independent guards can restore it after an ordinary failure. Loss of power or a kernel hang can prevent recovery.
 
@@ -30,6 +30,8 @@ Investigate whether LG can use a DTS-capable profile in memory when it builds ea
 Follow the current receiver and output. In the measured setup, allow DTS core on direct ARC and add DTS-HD only on a capable eARC route. LG has proposed DTS-HD even on direct ARC. Preserve unrelated capabilities and fall back to the original profile on an unknown or unsupported route. Check the EDID read by each source after a reconnect, output change and receiver swap, including when the source wakes late. Confirm restoration without a persistent model change. Audio routing and output verification remain necessary because the EDID only describes what a source may send.
 
 As further tests produce evidence, compare how often each approach interrupts a source or needs a repair. Prefer changing the generator only if the change can stay in RAM, respect every output and restore cleanly. The existing per-input method has a narrower scope and has already passed the [recorded transitions](VALIDATION.md). A shared change could affect several inputs at once.
+
+The Optical controls showed that LG replaces the active input's dynamic audio block with a built-in profile. It also changes the associated control record. With the temporary DTS model active, Fedora saw both DTS core and DTS-HD in the built-in profile even on Optical. This is evidence for investigating the generator and for limiting its result by output. The trial player sends only verified core frames. Ordinary devices could choose the wrong format.
 
 ## Timing and a future standalone supervisor
 

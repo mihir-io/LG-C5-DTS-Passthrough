@@ -1,9 +1,10 @@
 # LG C5 DTS passthrough
 
-Experimental, firmware-specific work on HDMI audio for an LG C5. The objective is DTS core on direct ARC and DTS core or DTS-HD MA on eARC. This is a development repository. No automatic installation or boot service is included.
+Experimental, firmware-specific work on HDMI audio for an LG C5. The objective is DTS core over Optical or direct ARC and DTS core or DTS-HD MA over eARC. This is a development repository. No automatic installation or boot service is included.
 
 * [Rust supervisor](C5-core-offline/supervisor/README.md) and [validation notes](C5-core-offline/supervisor/VALIDATION.md)
 * [Upstream C audio module and attribution](upstream/README.md)
+* [Optical-only C audio policy and tests](C5-core-offline/optical/README.md)
 * [C test components](C5-core-offline) include earlier audio interface and watchdog experiments. The active C5 setup uses one Rust binary with independent guard processes and the separately built C audio module.
 
 Run `cargo test --locked` from the supervisor directory on Linux. The tests bundled with the crate use no live devices. The original Python implementation, laptop test scripts and raw lab captures remain local for comparison. No Python runtime is required on the TV.

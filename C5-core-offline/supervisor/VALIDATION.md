@@ -62,6 +62,22 @@ These small differences run in both directions. In both settings tests LG regene
 
 On eARC the hybrid system kept one driver through 12 playback windows in 83 seconds, including DTS-HD MA, DTS core, TrueHD, PCM, pauses and seeks. Rapid Off → On tests produced two encoded callbacks per test. Physical activation followed the provisional callback by 409 ms for core and 181 ms for MA.
 
+## Optical on the C5
+
+The test routes the TV's optical output directly to AV4 on the Yamaha RX-V571. The HDMI 2 OREI stays connected for the return to the original eARC setup. The test fixture requires that known return path. A standalone optical implementation should work without an HDMI receiver. The optical cable supplies no receiver capability report to this controller.
+
+The [Rust checks](src/device/optical.rs) observe HDMI data and clocks, decoder ownership, the optical transmitter, ARC mute, hardware eARC status and fresh output callbacks. A separate process restores the sound output and previous selection. The controls and DTS trials use the original Pass Through setting. The optical transmitter's sample rate and channel count fields read zero even during confirmed PCM and Dolby Digital. The callback identifies the 48 kHz stereo transport. Its two channels do not describe the number of speakers in the encoded stream.
+
+| Source | Evidence |
+|---|---|
+| NHK World on HDMI 1 | The listener confirmed normal sound on AV4. The automated control produced a fresh OPTIC PCM callback, held a live carrier for four seconds and returned to eARC. |
+| Silent 5.1 AC-3 on HDMI 3 | The C5 reported six source channels, a fresh OPTIC AC-3 callback and Pass-Through with mixing off. The optical underflow counter stayed fixed during the eight-second observation. |
+| Muted DTS core with the HDMI return driver | Fedora confirmed a 48 kHz non-PCM stream. The C5 input and decoder were active for 21 sampled readings, but the decoder stayed muted. There were 41 output calls, zero matches and no optical DTS event. |
+
+The initial DTS probe stopped on an unresolved HDMI label before the decoder started. The monitor now tolerates a short interval for the idle decoder to acquire a format. A label with no clock or a muted decoder never qualifies as output. The follow-up captured the blocked route.
+
+In offline replay, the C5's optical mixer selected the 0x02 mask. The firmware identifies the optical transmitter as output 2. In both decoder slots the original policy left the compressed path disconnected. Applying the [test policy](../optical/README.md) connected the renderer and mixer and accepted a simulated output event 5. The stock and modified C builds use the same imports and module ABI. The local rebuild of the unmodified driver matched all sections of the reference module except the .comment section containing the compiler version string.
+
 ## Limits
 
 These are short supervised experiments. The hybrid tests document earlier behavior. The native tests only cover the cases identified above. The full physical cable, Bluetooth and display-mode matrix has not been repeated with every Rust revision. The extended listening and soak test remains deferred. Recordings, workstation tools and private device inputs remain on the development machine.

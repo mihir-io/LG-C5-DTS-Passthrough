@@ -5,6 +5,7 @@ mod driver;
 mod guard;
 mod io;
 mod live;
+mod optical;
 mod profile;
 mod resident;
 use super::{check, Result};
@@ -220,7 +221,7 @@ fn session(
     let result = (|| {
         profile::activate(&base)?;
         profile_owner.send("tick")?;
-        let mut driver = guard::armed_guard("--c5-driver-guard")?;
+        let mut driver = guard::armed_guard(driver::guard_mode())?;
         let body = (|| {
             driver.expect("active", 14000)?;
             let window = now();
@@ -317,6 +318,13 @@ fn recovery_check() -> Result<()> {
 pub(super) fn run(mode: &str) -> Result<()> {
     match mode {
         "--c5-inspect" => inspect(),
+        "--c5-optical-guard" => optical::watchdog(),
+        "--c5-optical-route-guard" => optical::route_guard(),
+        "--c5-optical-dts" => optical::probe(),
+        "--c5-optical-audit" => driver::rehearsal(true),
+        "--c5-optical-driver-guard" => guard::driver_guard(),
+        "--c5-optical-pcm" => optical::control(false),
+        "--c5-optical-ac3" => optical::control(true),
         "--c5-input-guard" => guard::input_guard(),
         "--c5-sync" => profile::sync_stock(),
         "--c5-driver-guard" => guard::driver_guard(),
