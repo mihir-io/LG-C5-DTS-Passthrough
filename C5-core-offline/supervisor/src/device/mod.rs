@@ -2,6 +2,7 @@
 //! and one temporary session. Host-side replay is independent of these modes.
 mod audio;
 mod driver;
+mod edid;
 mod guard;
 mod io;
 mod live;
@@ -9,6 +10,7 @@ mod optical;
 mod optical_profile;
 mod profile;
 mod resident;
+mod standalone;
 use super::{check, Result};
 use audio::{counters, stable_pcm, Frame};
 use io::*;
@@ -318,6 +320,13 @@ fn recovery_check() -> Result<()> {
 }
 pub(super) fn run(mode: &str) -> Result<()> {
     match mode {
+        "--c5-edid-replay" => edid::replay(),
+        "--c5-watch" => standalone::watch(false),
+        "--c5-survey" => standalone::watch(true),
+        "--c5-edid-audit" => standalone::exercise(false),
+        "--c5-edid-exercise" => standalone::exercise(true),
+        "--c5-edid-release" => standalone::release_guard(true),
+        "--c5-edid-dry-release" => standalone::release_guard(false),
         "--c5-inspect" => inspect(),
         "--c5-optical-guard" => optical::watchdog(),
         "--c5-optical-route-guard" => optical::route_guard(),

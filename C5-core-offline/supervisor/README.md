@@ -2,7 +2,9 @@
 
 One Rust executable handles observations, audio decisions, driver control and recovery on the test C5. One [resident C driver](../resident/README.md) handles ARC, eARC and Optical. The crate forbids unsafe Rust in its own sources. That check covers neither dependencies nor the kernel or driver.
 
-This is a bounded experiment for one firmware build, HDMI layout and set of measured receiver profiles. A workstation coordinates the external sources and checks the result. Nothing starts at boot. The active experiment temporarily changes a flash-backed LG model setting. Independent guards can restore it after an ordinary failure. Loss of power or a kernel hang can prevent recovery.
+The [standalone observer and EDID trial](STANDALONE.md) run on the TV without workstation commands after launch. They leave the saved model setting alone. The observer is read-only and the publication trial is limited to a measured inactive input. Nothing starts at boot.
+
+The separate DTS playback experiments still use a workstation to coordinate the external sources and temporarily change a flash-backed LG model setting. Independent guards can restore it after an ordinary failure. Loss of power or a kernel hang can prevent recovery.
 
 ## Build and check
 
@@ -15,7 +17,7 @@ cargo test --locked --all-targets
 cargo build --release --locked
 ```
 
-The TV build uses the `armv7-unknown-linux-musleabihf` target and an ARM cross linker. Compiling the supervisor does not produce the kernel module. Device experiments require a matching separately built module, the original measured profiles and an external test source. Private recordings and device credentials are excluded. See [validation](VALIDATION.md) for the tested combinations and limits.
+The TV build uses the `armv7-unknown-linux-musleabihf` target and an ARM cross linker. Compiling the supervisor does not produce the kernel module. The active DTS playback experiments require a matching separately built module, the original measured profiles and an external test source. Private recordings and device credentials are excluded. See [validation](VALIDATION.md) for the tested combinations and limits.
 
 The [offline HDMI packet example](PACKETS.md) tests extraction of an embedded DTS core. It builds separately and is excluded from the supervisor executable. The live policy continues to require source-supplied core on Optical and regular ARC.
 
@@ -25,9 +27,9 @@ The test layout uses an Onn on HDMI 1, a Yamaha or an OREI on HDMI 2 and a Fedor
 
 The test controller still pins known profiles, firmware, decoder assignments and switch sequences. It only publishes to HDMI 1 and 3. The wiring for a permanent installation must be discovered at runtime. Select the foreground source, derive supported formats from the current receiver and output, and remember each input's original capabilities for that connection. Invalidate those observations on disconnect or a sink change. Leave unrelated inputs alone and use LG's normal behavior when the route is unknown. A future driver must also distinguish HDMI sources from internal apps.
 
-## Future option for stock EDID generation
+## Stock EDID generation
 
-Investigate whether LG can use a DTS-capable profile in memory when it builds each source EDID. If LG also uses that profile during renegotiation, routine input and receiver changes could need fewer repairs. This is an open design question. The current experiments still use the guarded model setting and per-input updates.
+The [generator replay](STANDALONE.md) found separate built-in and dynamic audio lists. A one-time modification of either list missed some generations. Supplying the desired block for each output at generation time worked in the emulator. Identifying a safe way to do that before LG publishes the first EDID on a live transition remains open.
 
 Follow the current receiver and output. In the measured setup, allow DTS core on direct ARC and add DTS-HD only on a capable eARC route. LG has proposed DTS-HD even on direct ARC. Preserve unrelated capabilities and fall back to the original profile on an unknown or unsupported route. Check the EDID read by each source after a reconnect, output change and receiver swap, including when the source wakes late. Confirm restoration without a persistent model change. Audio routing and output verification remain necessary because the EDID only describes what a source may send.
 
@@ -37,11 +39,11 @@ On Optical, LG replaces the active input's dynamic audio block with a built-in p
 
 The [isolated Optical diagnostic](src/device/optical/dark.rs) measures what happens when the player sends the full DTS-HD MA signal. It leaves LG's wider profile in place temporarily, disables the optical light using the stock mixer and checks both light readbacks. This mode needs a separately verified silent source and the lab controller. It does not enable HD on Optical in normal use. The [paired comparison](VALIDATION.md) found no automatic core extraction. Keep asking the player for core on Optical and direct ARC.
 
-## Timing and a future standalone supervisor
+## Timing and standalone operation
 
 The current test controller has a fixed session budget. A slow start can end a test. Each guard also has its own timeout. The direct ARC experiment observes 620 ms of stable source presence after a change and bounds the wait for that observation. These numbers describe the measured lab setup.
 
-In a standalone implementation, waiting for a source or receiver should have no overall deadline. Give each control request and provisional callback its own expiry. A timeout must discard that attempt, stop any unsafe operation and release its temporary state. Re-evaluate on a new link event or a bounded retry with backoff. Only accept a fresh callback for the current source and receiver. Test slow wake, a delayed handshake, a late callback from a prior connection and a permanent disconnect before enabling unattended operation.
+The [standalone observer](src/device/standalone.rs) waits indefinitely for a source or receiver. It discards stale samples and backs off on errors. Keep control requests and provisional audio callbacks individually bounded when connecting this observer to the playback path. Test slow wake, a delayed handshake, a late callback from a prior connection and permanent disconnection before enabling unattended playback.
 
 ## How a session works
 

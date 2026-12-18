@@ -63,6 +63,12 @@ impl Guard {
     }
     pub fn finish(mut self, line: &str) -> Result<()> {
         let _ = self.send("release");
+        self.join(line)
+    }
+    pub fn disconnect(self) -> Result<()> {
+        self.join("recovered")
+    }
+    fn join(mut self, line: &str) -> Result<()> {
         self.tx.take();
         self.expect(line, 67000)?;
         check(
