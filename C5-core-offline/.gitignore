@@ -1,0 +1,5 @@
+/inputs/
+/.cache/
+/build/
+__pycache__/
+*.pyc

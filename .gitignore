@@ -1,0 +1,13 @@
+**/__pycache__/
+*.pyc
+*.ko
+*.bin
+*.elf-data
+*.json
+*.log
+*.key
+.env
+**/build/
+**/inputs/
+**/target/debug/
+**/target/release/
