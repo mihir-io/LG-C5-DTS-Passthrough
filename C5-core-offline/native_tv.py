@@ -21,7 +21,7 @@ def command(pipe,pin,mode,image,extras=None,recording=b""):
         raise ValueError("unknown session")
     items={"c5-supervisor":image}
     if extras:
-        if mode not in ("--c5-audit","--c5-trial") or set(extras)!={"earc_route-5.4.ko"}:
+        if mode not in ("--c5-audit","--c5-trial","--c5-rehearse") or set(extras)!={"earc_route-5.4.ko"}:
             raise ValueError("unexpected assets")
         items.update(extras)
     if mode=="--replay":
@@ -52,10 +52,17 @@ tar -xzf -
     return launch,payload.getvalue()
 
 def run(pipe,pin,mode,extra=b"",timeout=42):
-    cmd,data=command(pipe,pin,mode,package(),recording=extra)
+    extras=driver() if mode in ("--c5-audit","--c5-rehearse") else None
+    cmd,data=command(pipe,pin,mode,package(),extras,recording=extra)
     cp=subprocess.run(cmd,input=data,capture_output=True,timeout=timeout)
     if cp.returncode:raise RuntimeError((mode,cp.returncode,cp.stderr.decode("ascii","replace")[-250:],cp.stdout[-210:]))
     return cp.stdout
+
+def driver():
+    b=(build.HERE/"inputs"/"earc-test"/"earc-audio.elf-data").read_bytes()
+    if sha256(b).hexdigest()!="63b4cca45ce12e704c24d754469bd2841dcc4cbec59432fe7d11c8e61677df55":
+        raise ValueError("wrong external module")
+    return {"earc_route-5.4.ko":b}
 
 def replay(pipe,pin):
     from rust_replay import inputs,recordings,verify

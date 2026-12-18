@@ -1,6 +1,8 @@
 //! Device access is restricted to this TV, the two measured HDMI arrangements,
 //! and one temporary session. Host-side replay is independent of these modes.
 mod audio;
+mod driver;
+mod guard;
 mod io;
 use super::{check, Result};
 use audio::{counters, stable_pcm, Frame};
@@ -206,6 +208,10 @@ fn inspect() -> Result<()> {
 pub(super) fn run(mode: &str) -> Result<()> {
     match mode {
         "--c5-inspect" => inspect(),
+        "--c5-rehearse" => driver::rehearsal(false),
+        "--c5-audit" => driver::rehearsal(true),
+        "--c5-guard-test" => guard::rehearse(),
+        "--c5-dry-guard" => guard::dry_guard(),
         _ => Err("unknown C5 mode"),
     }
 }

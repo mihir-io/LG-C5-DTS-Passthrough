@@ -1,6 +1,6 @@
 use crate::{check, Result};
 
-fn stamp(line: &str) -> Option<u64> {
+pub(crate) fn stamp(line: &str) -> Option<u64> {
     let (s, us) = line
         .strip_prefix('[')?
         .split_once(']')?

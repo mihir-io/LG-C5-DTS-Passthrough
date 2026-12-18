@@ -8,6 +8,8 @@ The executable stays in an anonymous memory file on the TV. It takes one version
 
 The same executable also has a native webOS interface. Run `python -B native_build.py` from the parent directory to build and replay it. The host stages a hash-checked archive in a private temporary directory on the C5's RAM filesystem and removes the listed files at exit. The `--c5-inspect` mode reads the installed LG services, audio hardware, configuration hashes and all four input EDIDs. The original in-memory Python loader is retained for historical comparisons.
 
+The guard test runs separate processes from this same executable and checks both rolling and absolute deadlines. The compatibility rehearsal compares all eight pinned stock module digests and the exact upstream image. The audio diagnostic uses the package's self-unloading mode and verifies a new, complete PCM report. The native loader implements the compatibility checks for this build in Rust. It does not invoke the Python embedded in the legacy shell loader. Both the upstream binary and the private inputs are deliberately excluded from source control.
+
 ## What the supervisor controls
 
 * [ARC](src/arc.rs) checks the Yamaha handshake, the full measured HDMI profiles, both restricted source readbacks, decoder ownership, clock, output, underflow and stable intervals. Only HDMI 1 and 3 can be targeted. Both get core only. A settings excursion suspends playback until the return is measured.
