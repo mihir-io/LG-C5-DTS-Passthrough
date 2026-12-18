@@ -17,11 +17,16 @@ def package(verified=True):
 
 def command(pipe,pin,mode,image,extras=None,recording=b""):
     import io,tarfile
-    if mode not in ("--c5-inspect","--replay","--c5-rehearse","--c5-audit","--c5-guard-test","--c5-trial"):
+    if mode not in ("--c5-inspect","--replay","--c5-rehearse","--c5-audit","--c5-guard-test","--c5-trial","--c5-pcm","--c5-recovery-check"):
         raise ValueError("unknown session")
+    if mode not in ("--replay","--c5-inspect","--c5-guard-test"):
+        device=json.loads((build.OUT/"device.json").read_text())
+        history=json.loads((build.OUT/"replay.json").read_text())
+        if device["binary"]!=sha256(image).hexdigest() or device["decisions"]!=history["decisions"]:
+            raise ValueError("on-device verification required")
     items={"c5-supervisor":image}
     if extras:
-        if mode not in ("--c5-audit","--c5-trial","--c5-rehearse") or set(extras)!={"earc_route-5.4.ko"}:
+        if mode not in ("--c5-audit","--c5-trial","--c5-rehearse","--c5-pcm") or set(extras)!={"earc_route-5.4.ko"}:
             raise ValueError("unexpected assets")
         items.update(extras)
     if mode=="--replay":
@@ -46,13 +51,17 @@ tar -xzf -
             f.mode=0o600
             archive.addfile(f,io.BytesIO(content))
             cmd+=f'test "$(sha256sum {fname} | cut -d " " -f 1)" = {sha256(content).hexdigest()}\n'
+    if mode=="--c5-trial":
+        # The ARCHIVE and subsequent control lines use one SSH stream. Limit
+        # extraction precisely, even on BusyBox builds with buffered head.
+        cmd=cmd.replace("tar -xzf -",f"dd bs=1 count={len(payload.getvalue())} 2>/dev/null | tar -xzf -")
     cmd+="chmod 700 c5-supervisor\n"
     cmd+=f"./c5-supervisor {mode}"+(" < replay.txt" if mode=="--replay" else "")+"\n"
     launch[-1]=cmd
     return launch,payload.getvalue()
 
 def run(pipe,pin,mode,extra=b"",timeout=42):
-    extras=driver() if mode in ("--c5-audit","--c5-rehearse") else None
+    extras=driver() if mode in ("--c5-audit","--c5-rehearse","--c5-pcm") else None
     cmd,data=command(pipe,pin,mode,package(),extras,recording=extra)
     cp=subprocess.run(cmd,input=data,capture_output=True,timeout=timeout)
     if cp.returncode:raise RuntimeError((mode,cp.returncode,cp.stderr.decode("ascii","replace")[-250:],cp.stdout[-210:]))

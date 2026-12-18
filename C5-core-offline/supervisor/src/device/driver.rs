@@ -371,6 +371,98 @@ pub(super) fn audit(enhanced: bool) -> Result<String> {
     )?;
     Ok(proof)
 }
+
+fn owned(events: &[String]) -> bool {
+    driver_rows(events)
+        .iter()
+        .filter(|s| s.starts_with("DTS passthrough active "))
+        .count()
+        == 1
+}
+fn remove(id: u64, start: u64, words: &str) -> Result<()> {
+    check(id != 0 && owner()? == id, "driver owner changed")?;
+    let c = counters()?;
+    check(
+        c["mode"] == 7 && c["gate_opened_by_us"] == 1 && c["app_route"] == 0 && owner()? == id,
+        "foreign audio owner",
+    )?;
+    let begin = now();
+    command("/sbin/rmmod", &["earc_route"], 4)?;
+    check(absent()?, "removal failed")?;
+    let events = log(begin.max(start))?;
+    let rows = driver_rows(&events);
+    check(
+        rows == [
+            format!("DTS gate restored result=0 words now {words}"),
+            "unloaded".to_owned(),
+        ],
+        "restoration evidence",
+    )
+}
+pub(super) fn active(
+    enhanced: bool,
+    original: &str,
+    work: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let f = stable_pcm(enhanced, 0)?;
+    let start = now();
+    let load = insert(true);
+    let inserted = load.is_ok();
+    let id = owner()?;
+    if id == 0 {
+        return Err("no driver instance");
+    }
+    let result = (|| {
+        load?;
+        let events = log(start)?;
+        check(
+            owned(&events)
+                && driver_rows(&events)
+                    .iter()
+                    .filter(|s| s.contains("self-test result=") && s.ends_with(": ok"))
+                    .count()
+                    == 2,
+            "driver self tests",
+        )?;
+        let c = counters()?;
+        check(
+            c["mode"] == 7
+                && c["gate_open"] == 1
+                && c["gate_opened_by_us"] == 1
+                && c["selftest_passed"] == 1
+                && c["probe_registered"] == 1
+                && c["input_probes_registered"] == 2
+                && c["hd_probes_registered"] == 2
+                && c["mute_registered"] == 1
+                && [
+                    "app_route",
+                    "app_overrides",
+                    "input_starts",
+                    "input_properties",
+                    "overrides",
+                    "calls_matched",
+                    "hd_status_accepts",
+                    "mute_fixes",
+                    "mix_clears",
+                    "format_changes",
+                    "hd_name_fixes",
+                ]
+                .iter()
+                .all(|k| c[*k] == 0),
+            "initial driver scope",
+        )?;
+        check(
+            stable_pcm(enhanced, id)?.underflow()? == f.underflow()?,
+            "PCM changed on activation",
+        )?;
+        work()
+    })();
+    if !inserted {
+        check(owned(&log(start)?), "activation not attributable")?;
+    }
+    remove(id, start, original)?;
+    result
+}
 pub(super) fn rehearsal(load: bool) -> Result<()> {
     system()?;
     let s = Snapshot::read()?;

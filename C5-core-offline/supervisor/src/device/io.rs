@@ -108,13 +108,35 @@ pub(super) fn luna(op: &str, params: Value) -> Result<Value> {
     )?;
     // LG's Luna client needs a tty on this firmware. Neither path nor command
     // line can be supplied through the wire protocol.
-    let call = format!("/usr/bin/luna-send -w 1600 -n 1 luna://com.webos.{endpoint} '{args}'");
-    let out = command(
-        "/usr/bin/script",
-        &["-q", "-e", "-c", &call, "/dev/null"],
-        3,
-    )?;
-    let v: Value = serde_json::from_str(&out).map_err(|_| "missing LG reply")?;
+    let wait = if matches!(op, "menu" | "setting") {
+        1600
+    } else {
+        2300
+    };
+    let call = format!("/usr/bin/luna-send -w {wait} -n 1 luna://com.webos.{endpoint} '{args}'");
+    let read = || {
+        command(
+            "/usr/bin/script",
+            &["-q", "-e", "-c", &call, "/dev/null"],
+            4,
+        )
+    };
+    let mut out = read()?;
+    if out.is_empty()
+        && matches!(
+            op,
+            "front" | "menu" | "state" | "info" | "controls" | "model"
+        )
+    {
+        sleep(65);
+        out = read()?;
+    }
+    let v: Value = serde_json::from_str(&out).map_err(|_| match op {
+        "front" => "foreground read failed",
+        "menu" => "settings read failed",
+        "input" => "input reply missing",
+        _ => "missing LG reply",
+    })?;
     check(v["returnValue"] == true, "LG operation declined")?;
     Ok(v)
 }

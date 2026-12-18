@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{sync_channel, Receiver};
 
-fn receive(r: impl Read + Send + 'static) -> Result<Receiver<String>> {
+pub(super) fn receive(r: impl Read + Send + 'static) -> Result<Receiver<String>> {
     let (tx, rx) = sync_channel(1);
     std::thread::Builder::new()
         .stack_size(192 * 1024)
@@ -50,7 +50,7 @@ impl Guard {
         g.expect("ready", 9500)?;
         Ok(g)
     }
-    fn expect(&mut self, label: &str, ms: u64) -> Result<()> {
+    pub fn expect(&mut self, label: &str, ms: u64) -> Result<()> {
         let m = self
             .rx
             .recv_timeout(Duration::from_millis(ms))
@@ -130,6 +130,85 @@ pub(super) fn rehearse() -> Result<()> {
         outcomes.push(json!([reason, now() - start]));
     }
     report(&json!({"recovery":outcomes}))
+}
+
+fn armed(rx: &Receiver<String>) -> Result<()> {
+    say("ready")?;
+    check(
+        rx.recv_timeout(Duration::from_secs(4)).as_deref() == Ok("armed"),
+        "missing guard request",
+    )?;
+    say("armed")
+}
+pub(super) fn setting_guard() -> Result<()> {
+    system()?;
+    check(
+        menu()? == ORDINARY && receiver()?.0,
+        "settings guard preimage",
+    )?;
+    let rx = receive(std::io::stdin())?;
+    armed(&rx)?;
+    let t = now();
+    let _ = await_release(&rx, t, t + 12_000_000, 10_000_000);
+    for _ in 0..4 {
+        if profile::toggle(true).is_ok() {
+            return say("restored");
+        }
+        sleep(650)
+    }
+    Err("setting rollback")
+}
+pub(super) fn model_guard() -> Result<()> {
+    system()?;
+    let base = Snapshot::read()?;
+    base.stock()?;
+    let rx = receive(std::io::stdin())?;
+    armed(&rx)?;
+    let t = now();
+    let reason = await_release(&rx, t, t + 205_000_000, 38_000_000);
+    if reason != "release" {
+        sleep(3900)
+    }
+    profile::finish(&base)?;
+    say("restored")
+}
+pub(super) fn driver_guard() -> Result<()> {
+    system()?;
+    let enhanced = receiver()?.0;
+    check(
+        model()? == profile::TRIAL && database()? == [DB, profile::CHANGED] && absent()?,
+        "driver preimage",
+    )?;
+    let rx = receive(std::io::stdin())?;
+    armed(&rx)?;
+    let original = driver::audit(enhanced)?;
+    check(
+        rx.try_recv()
+            .is_err_and(|e| matches!(e, std::sync::mpsc::TryRecvError::Empty)),
+        "cancelled audit",
+    )?;
+    driver::active(enhanced, &original, || {
+        let t = now();
+        say("active")?;
+        let duration = if enhanced { 135_000_000 } else { 36_000_000 };
+        let reason = await_release(
+            &rx,
+            t,
+            t + duration,
+            if enhanced { 12_000_000 } else { 15_000_000 },
+        );
+        if reason != "release" {
+            sleep(900)
+        }
+        Ok(())
+    })?;
+    say("removed")
+}
+pub(super) fn armed_guard(mode: &str) -> Result<Guard> {
+    let mut g = Guard::start(mode)?;
+    g.send("armed")?;
+    g.expect("armed", 1800)?;
+    Ok(g)
 }
 #[cfg(test)]
 mod tests {

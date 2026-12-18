@@ -4,6 +4,8 @@ mod audio;
 mod driver;
 mod guard;
 mod io;
+mod live;
+mod profile;
 use super::{check, Result};
 use audio::{counters, stable_pcm, Frame};
 use io::*;
@@ -205,9 +207,121 @@ fn inspect() -> Result<()> {
         .err();
     report(&json!({"at":now(),"snapshot":s,"frame":f,"route":route,"stock_error":stock}))
 }
+fn session(
+    test: impl FnOnce(&Snapshot, u64, u64, &mut guard::Guard, &mut guard::Guard) -> Result<()>,
+) -> Result<()> {
+    system()?;
+    let base = Snapshot::read()?;
+    base.stock()?;
+    stable_pcm(base.enhanced, 0)?;
+    driver::compatible()?;
+    let mut profile_owner = guard::armed_guard("--c5-model-guard")?;
+    let result = (|| {
+        profile::activate(&base)?;
+        profile_owner.send("tick")?;
+        let mut driver = guard::armed_guard("--c5-driver-guard")?;
+        let body = (|| {
+            driver.expect("active", 14000)?;
+            let window = now();
+            let id = owner()?;
+            check(id != 0, "driver not present")?;
+            profile_owner.send("tick")?;
+            let active = test(&base, id, window, &mut profile_owner, &mut driver);
+            let back = profile::home().and_then(|_| stable_pcm(base.enhanced, id));
+            active?;
+            back?;
+            Ok(())
+        })();
+        let stopped = driver.finish("removed");
+        stopped?;
+        body
+    })();
+    let restored = profile_owner.finish("restored");
+    let final_state = Snapshot::read()?;
+    check(
+        final_state == base && stable_pcm(base.enhanced, 0)?.pcm(base.enhanced),
+        "independent stock comparison",
+    )?;
+    report(
+        &json!({"stock":true,"driver_absent":absent()?,"result":result.err(),"model_guard":restored.is_ok()}),
+    )?;
+    restored?;
+    result
+}
+fn pcm_trial() -> Result<()> {
+    session(|s, id, at, mg, dg| {
+        let mut handle = None;
+        crate::dispatch(
+            &mut handle,
+            crate::Input {
+                owner: id,
+                at: now(),
+                event: crate::Event::Open {
+                    mode: if s.enhanced {
+                        crate::Mode::Earc
+                    } else {
+                        crate::Mode::Arc
+                    },
+                    window: at,
+                },
+            },
+        )?;
+        let frame = stable_pcm(s.enhanced, id)?;
+        for _ in 0..8 {
+            check(owner()? == id, "owner")?;
+            let stats = counters()?;
+            check(
+                stats["hd_status_accepts"] == 0 && stats["input_starts"] == 0,
+                "unexpected PCM activity",
+            )?;
+            crate::dispatch(
+                &mut handle,
+                crate::Input {
+                    owner: id,
+                    at: now(),
+                    event: crate::Event::Stats { stats },
+                },
+            )?;
+            mg.send("tick")?;
+            dg.send("tick")?;
+            sleep(140);
+        }
+        check(
+            stable_pcm(s.enhanced, id)?.underflow()? == frame.underflow()?,
+            "PCM underflow",
+        )?;
+        if s.enhanced {
+            crate::dispatch(
+                &mut handle,
+                crate::Input {
+                    owner: id,
+                    at: now(),
+                    event: crate::Event::Close,
+                },
+            )?;
+        }
+        report(&json!({"active":id,"pcm":true,"checks":8}))
+    })
+}
+fn recovery_check() -> Result<()> {
+    system()?;
+    let s = Snapshot::read()?;
+    s.stock()?;
+    stable_pcm(s.enhanced, 0)?;
+    let g = guard::armed_guard("--c5-model-guard")?;
+    g.finish("restored")?;
+    check(s == Snapshot::read()?, "guard changed stock")?;
+    report(&json!({"guard":true,"stock":true}))
+}
 pub(super) fn run(mode: &str) -> Result<()> {
     match mode {
         "--c5-inspect" => inspect(),
+        "--c5-driver-guard" => guard::driver_guard(),
+        "--c5-model-guard" => guard::model_guard(),
+        "--c5-setting-guard" => guard::setting_guard(),
+        "--c5-recovery-check" => recovery_check(),
+        "--c5-pcm" => pcm_trial(),
+        "--c5-trial" => session(live::trial),
         "--c5-rehearse" => driver::rehearsal(false),
         "--c5-audit" => driver::rehearsal(true),
         "--c5-guard-test" => guard::rehearse(),
