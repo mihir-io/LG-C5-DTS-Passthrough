@@ -6,6 +6,7 @@ mod guard;
 mod io;
 mod live;
 mod profile;
+mod resident;
 use super::{check, Result};
 use audio::{counters, stable_pcm, Frame};
 use io::*;
@@ -322,6 +323,8 @@ pub(super) fn run(mode: &str) -> Result<()> {
         "--c5-recovery-check" => recovery_check(),
         "--c5-pcm" => pcm_trial(),
         "--c5-trial" => session(live::trial),
+        "--c5-switch" => session(live::switch),
+        "--c5-resident" => session(live::watch),
         "--c5-rehearse" => driver::rehearsal(false),
         "--c5-audit" => driver::rehearsal(true),
         "--c5-guard-test" => guard::rehearse(),

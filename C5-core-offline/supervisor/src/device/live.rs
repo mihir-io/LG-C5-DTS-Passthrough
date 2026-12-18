@@ -352,7 +352,7 @@ impl Engine<'_> {
         }
         Err("signal not verified before deadline")
     }
-    fn clip(&mut self, rx: &Receiver<String>) -> Result<()> {
+    fn clip(&mut self, rx: &Receiver<String>, switch: bool) -> Result<()> {
         if !self.base.enhanced {
             self.restrict(true)?;
         }
@@ -363,7 +363,11 @@ impl Engine<'_> {
             if self.base.enhanced {
                 profile::launch(3)?;
             }
-            self.play(rx, &codec, from)
+            self.play(rx, &codec, from)?;
+            if switch {
+                resident::monitor(self, rx, true)?;
+            }
+            Ok(())
         })();
         report(&json!({"request":"stop"}))?;
         let end = now() + 4_500_000;
@@ -383,12 +387,46 @@ impl Engine<'_> {
         Ok(())
     }
 }
+#[derive(PartialEq)]
+enum Plan {
+    Clip,
+    Switch,
+    Resident,
+}
 pub(super) fn trial(
+    base: &Snapshot,
+    id: u64,
+    start: u64,
+    p: &mut guard::Guard,
+    d: &mut guard::Guard,
+) -> Result<()> {
+    run(base, id, start, p, d, Plan::Clip)
+}
+pub(super) fn switch(
+    base: &Snapshot,
+    id: u64,
+    start: u64,
+    p: &mut guard::Guard,
+    d: &mut guard::Guard,
+) -> Result<()> {
+    run(base, id, start, p, d, Plan::Switch)
+}
+pub(super) fn watch(
+    base: &Snapshot,
+    id: u64,
+    start: u64,
+    p: &mut guard::Guard,
+    d: &mut guard::Guard,
+) -> Result<()> {
+    run(base, id, start, p, d, Plan::Resident)
+}
+fn run(
     base: &Snapshot,
     id: u64,
     start: u64,
     profile: &mut guard::Guard,
     driver: &mut guard::Guard,
+    plan: Plan,
 ) -> Result<()> {
     let rx = guard::receive(std::io::stdin())?;
     let sampler = Sampler::start(id, base.enhanced)?;
@@ -415,7 +453,11 @@ pub(super) fn trial(
         },
     )?;
     engine.stats()?;
-    let result = engine.clip(&rx);
+    let result = if plan == Plan::Resident {
+        resident::monitor(&mut engine, &rx, false)
+    } else {
+        engine.clip(&rx, plan == Plan::Switch)
+    };
     let count = engine.sampler.finish()?;
     report(&json!({"counter_samples":count,"session_us":now()-engine.start}))?;
     result

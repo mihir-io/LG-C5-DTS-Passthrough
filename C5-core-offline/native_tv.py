@@ -17,7 +17,7 @@ def package(verified=True):
 
 def command(pipe,pin,mode,image,extras=None,recording=b""):
     import io,tarfile
-    if mode not in ("--c5-inspect","--replay","--c5-rehearse","--c5-audit","--c5-guard-test","--c5-trial","--c5-pcm","--c5-recovery-check"):
+    if mode not in ("--c5-inspect","--replay","--c5-rehearse","--c5-audit","--c5-guard-test","--c5-trial","--c5-pcm","--c5-recovery-check","--c5-switch","--c5-resident"):
         raise ValueError("unknown session")
     if mode not in ("--replay","--c5-inspect","--c5-guard-test"):
         device=json.loads((build.OUT/"device.json").read_text())
@@ -26,7 +26,7 @@ def command(pipe,pin,mode,image,extras=None,recording=b""):
             raise ValueError("on-device verification required")
     items={"c5-supervisor":image}
     if extras:
-        if mode not in ("--c5-audit","--c5-trial","--c5-rehearse","--c5-pcm") or set(extras)!={"earc_route-5.4.ko"}:
+        if mode not in ("--c5-audit","--c5-trial","--c5-rehearse","--c5-pcm","--c5-switch","--c5-resident") or set(extras)!={"earc_route-5.4.ko"}:
             raise ValueError("unexpected assets")
         items.update(extras)
     if mode=="--replay":
@@ -51,7 +51,7 @@ tar -xzf -
             f.mode=0o600
             archive.addfile(f,io.BytesIO(content))
             cmd+=f'test "$(sha256sum {fname} | cut -d " " -f 1)" = {sha256(content).hexdigest()}\n'
-    if mode=="--c5-trial":
+    if mode in ("--c5-trial","--c5-switch","--c5-resident"):
         # The ARCHIVE and subsequent control lines use one SSH stream. Limit
         # extraction precisely, even on BusyBox builds with buffered head.
         cmd=cmd.replace("tar -xzf -",f"dd bs=1 count={len(payload.getvalue())} 2>/dev/null | tar -xzf -")
