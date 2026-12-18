@@ -202,6 +202,30 @@ These are host-side replays and targeted firmware checks. They do not execute th
 
 The [packet replay](PACKETS.md) compares LG’s saved DTS frame-size logic with a standalone Rust converter. It covers the two full generated clips, independent decoder vectors, and the difference between the parsed and passthrough paths. It does not change the live driver or the advertised formats.
 
+## HDMI detail banner
+
+On firmware 33.31.69, the HDMI service could distinguish both DTS formats while LG's decoder and badge fields reported an unknown codec. Each completed HDMI 3 run used a verified silent Fedora stream and the same eARC route. Dolby Digital used the stock TV. DTS core and DTS-HD MA used the guarded temporary model and resident driver. The HDMI application, its UI resources and the reporting services were unchanged.
+
+| Source | HDMI input mode | Decoder codec and codecSrc | HDMI service codec and badge field | Observed expanded panel |
+| --- | --- | --- | --- | --- |
+| Dolby Digital | `ac3` | `ac3` | `AUDIO_CODEC_AC3_DOLBY` | Dolby Audio logo |
+| DTS core | `dts` | `unknown` | `AUDIO_CODEC_UNKNOWN` | No audio badge |
+| DTS-HD MA | `dts_hd` | `unknown` | `AUDIO_CODEC_UNKNOWN` | No audio badge |
+
+For each row, all 35 samples after the first four seconds agreed. The matching driver input, active decoder slot and unmuted eARC output were checked. The Optical transmitter was inactive. Each completed DTS run also had an accepted eARC format callback. The driver identified the HDMI transport as DTS or DTS-HD while the active decoder reported `UNKNOWN`. LG's service marked the decoder resource as `NONE` and rendering as unready. This makes decoder readiness an unsuitable requirement for identifying a confirmed passthrough stream.
+
+The comparison used the foreground HDMI app and its matching TV audio resources. The service `com.webos.service.extinputs.hdmi/status` supplies `signalInfo.audio.input.mode`, `signalInfo.audio.decoder.audioInfo` and `dingbatAudioInfo` for each app. Its `getCurrentAudioCodecType` agreed with the badge field. The separate UTP interface used by the application returned “No resource” for the tested external IDs from the diagnostic client. We did not intercept the app's subscription. The observer checked the actual detail panel. LG accepted the existing `toggleInfo` launch parameter during both completed DTS runs.
+
+The first HD attempt after core ended before the panel request when the supervisor could no longer verify audio log coverage. The TV restored its stock state. A fresh session completed the HD run with callback verification before the cue. All sessions restored the model, configuration hashes, EIM cache, four input profiles, original settings, HDMI 1 and PCM over eARC. The driver was absent after recovery.
+
+### Offline label check
+
+The unmodified `inputAudioInfoUpdated` function from LG's detail controller ran offline with a monitored input and simulated UI bindings. With the actual reports it reproduced all three observed outcomes. A trial fallback changed only unknown badge values when the current HDMI input mode and verified active stream agreed. Across the same 105 samples the labels became Dolby Audio, DTS and DTS-HD respectively. The fallback left unknown values alone for missing audio, lost video, mismatched or absent input information and a muted decoder. This was a label-selection test. No live UI change was made.
+
+Use generic DTS-HD for a confirmed HD input. The input mode alone cannot identify MA or DTS:X. The installed controller already selects DTS-HD for MA, generic HD and Express. Both explicit `AUDIO_CODEC_DTS_X_P1` and `AUDIO_CODEC_DTS_X_P2` selected DTS:X in synthetic checks. Preserve explicit codec reports. DTS:X audio was not tested.
+
+For a temporary live trial, scope the fallback to the active HDMI pipeline and require fresh input evidence. Invalidate the previous evidence on loss of signal, an input change or a codec transition. The service can briefly retain the previous decoder's metadata during acquisition. Verify the label clears on PCM or silence and that native Dolby and Atmos handling remains intact.
+
 ## Limits
 
 These are short supervised experiments. The hybrid tests document earlier behavior. The native tests only cover the cases identified above. The full physical cable, Bluetooth and display-mode matrix has not been repeated with every Rust revision. The extended listening and soak test remains deferred. Recordings, workstation tools and private device inputs remain on the development machine.
