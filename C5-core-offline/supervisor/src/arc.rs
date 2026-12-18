@@ -99,8 +99,16 @@ pub struct Arc {
     last_end: u64,
     frames: VecDeque<(u64, u64, Option<Lock>)>,
     held: Option<Lock>,
+    stable_from: Option<u64>,
 }
 impl Arc {
+    pub fn interval(&self) -> Result<(u64, u64)> {
+        check(
+            self.verified && self.held.is_some(),
+            "unverified ARC interval",
+        )?;
+        Ok((self.stable_from.ok_or("missing ARC start")?, self.last_end))
+    }
     pub fn plan(&mut self, l: Link) -> Result<Decision> {
         l.validate()?;
         check(!self.planned && !self.ready, "unsolicited EDID change")?;
@@ -136,6 +144,7 @@ impl Arc {
         self.accept_base = count;
         self.frames.clear();
         self.held = None;
+        self.stable_from = None;
         self.verified = false;
         Ok(json!({"action":"listen","port":port}))
     }
@@ -234,6 +243,9 @@ impl Arc {
         let span = f.end - self.frames[0].0;
         // HDMI 1 is the short, independently clocked PCM control.
         if self.frames.len() >= 5 && span >= if dts { 1_600_000 } else { 900_000 } {
+            if lock.is_some() {
+                self.stable_from.get_or_insert(self.frames[0].0);
+            }
             self.held = lock;
         }
         Ok(json!({"action":if self.held.is_some(){"stable"}else{"wait"}}))

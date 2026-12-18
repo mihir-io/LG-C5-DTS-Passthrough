@@ -232,6 +232,22 @@ impl Gap {
         }
         Ok(())
     }
+    // A menu On reply preceded physical Off by about 1.2 s in the C5
+    // recordings. That old On is never proof of a new connection.
+    fn off_seen(&mut self, back: u64, stamp: u64, state: &str, count: u64) -> Result<bool> {
+        check(
+            self.reduced && matches!(state, "On" | "Off"),
+            "missing reduction",
+        )?;
+        if !self.off {
+            check(
+                count == self.count && stamp >= back && stamp - back < 3_000_000,
+                "no confirmed physical Off",
+            )?;
+            self.off = state == "Off";
+        }
+        Ok(self.off)
+    }
     fn pre_activate(
         &mut self,
         e: &mut Engine<'_>,
@@ -241,17 +257,18 @@ impl Gap {
     ) -> Result<bool> {
         let back = self.returned.ok_or("unobserved eARC return")?;
         check(
-            self.off
-                && self.reduced
-                && matches!(
-                    f.edid.as_str(),
-                    profile::NEW3
-                        | STOCK3
-                        | "0012be7a31ff7b1c5043535c287808c14414e1495b950f03fef47bcd934fea3e"
-                        | "08cd84dc0e43740cb014213995a46cb130e30e083e9f15ff593089e5e699f415"
-                ),
+            matches!(
+                f.edid.as_str(),
+                profile::NEW3
+                    | STOCK3
+                    | "0012be7a31ff7b1c5043535c287808c14414e1495b950f03fef47bcd934fea3e"
+                    | "08cd84dc0e43740cb014213995a46cb130e30e083e9f15ff593089e5e699f415"
+            ),
             "unrecognized eARC return",
         )?;
+        if !self.off_seen(back, f.end, &f.outputs.3[0], count)? {
+            return Ok(false);
+        }
         if count == self.count
             && f.outputs.3[0] == "Off"
             && f.edid == profile::NEW3
@@ -259,7 +276,10 @@ impl Gap {
             && r.issued < back + 7_900_000
             && f.outputs.1[..4] == ["0", "0", "0", "1"]
             && f.outputs.2[..3] == ["1", "1", "0"]
-            && receiver().is_ok_and(|v| v.0)
+            && matches!(f.outputs.2[3].as_str(),"PCM"|"Pass-Through")
+            // LG exposes arcActivation before getARCEDIDInfo has refreshed
+            // the full templates. Only use it to arm the provisional window.
+            && luna("state",json!({})).is_ok_and(|v|v["arcActivation"]=="eARC")
         {
             let end = now();
             if end - r.issued < 700_000
@@ -270,6 +290,9 @@ impl Gap {
                     "arm",
                     json!({"window":{"sample":r.issued,"armed":end,"back":back,"count":count}}),
                 )?;
+                if !self.armed {
+                    report(&json!({"armed_after":end-back,"owner":e.id}))?;
+                }
                 self.armed = true;
             }
         }
@@ -295,7 +318,10 @@ impl Gap {
                 return Ok(false);
             }
             check(
-                receiver()?.0 && menu()? == ORDINARY && pins()? == [1, 1] && foreground()? == "3",
+                luna("state", json!({}))?["arcActivation"] == "eARC"
+                    && menu()? == ORDINARY
+                    && pins()? == [1, 1]
+                    && foreground()? == "3",
                 "unstable handover",
             )?;
             let fresh = Frame::read(3)?;
@@ -344,7 +370,7 @@ impl Gap {
             "rejoin topology",
         )?;
         if self.kind == Away::Earc {
-            return Ok(f.edid == profile::NEW3);
+            return Ok(f.edid == profile::NEW3 && receiver().is_ok_and(|v| v.0));
         }
         if self.job.is_none() {
             self.count = count;
@@ -432,7 +458,12 @@ fn verify_status(
     )?;
     result["callback"].as_u64().ok_or("output status")
 }
-pub(super) fn monitor(e: &mut Engine<'_>, rx: &Receiver<String>, cycle: bool) -> Result<()> {
+pub(super) fn monitor(
+    e: &mut Engine<'_>,
+    rx: &Receiver<String>,
+    cycle: bool,
+    toggle: bool,
+) -> Result<()> {
     check(e.base.enhanced, "requires eARC")?;
     let mut host = now();
     let mut last = host;
@@ -443,16 +474,39 @@ pub(super) fn monitor(e: &mut Engine<'_>, rx: &Receiver<String>, cycle: bool) ->
     let mut gap: Option<Gap> = None;
     let mut since = if cycle { now() } else { e.start };
     let mut provisional = None;
-    let mut previous_port = "1".to_owned();
+    let mut previous_port = if cycle { "3" } else { "1" }.to_owned();
+    let mut protection = None;
+    let mut previous = None;
     report(&json!({"resident":true,"owner":e.id}))?;
     while poll_source(rx, &mut host)? {
         if cycle {
             check(now() - e.start < 33_000_000, "switch deadline")?;
-            if step == 0 {
+            if toggle && step == 0 {
+                check(
+                    menu()? == ORDINARY && foreground()? == "3" && pins()? == [1, 1],
+                    "toggle precondition",
+                )?;
+                protection = Some(guard::armed_guard("--c5-setting-guard")?);
+                profile::toggle(false)?;
+                step = 1;
+                changed = now();
+            } else if toggle && step == 1 && now() - changed >= 4_950_000 {
+                check(
+                    gap.as_ref().is_some_and(|g| g.kind == Away::Earc) && seen == 1,
+                    "eARC Off unobserved",
+                )?;
+                protection
+                    .take()
+                    .ok_or("settings guard")?
+                    .finish("restored")?;
+                step = 2;
+                restored = Some((0, 0));
+                changed = now();
+            } else if !toggle && step == 0 {
                 profile::launch(1)?;
                 step = 1;
                 changed = now();
-            } else if step == 1 && now() - changed >= 3_600_000 {
+            } else if !toggle && step == 1 && now() - changed >= 3_600_000 {
                 check(
                     foreground()? == "1" && seen == 1,
                     "unexpected acceptance away",
@@ -470,11 +524,28 @@ pub(super) fn monitor(e: &mut Engine<'_>, rx: &Receiver<String>, cycle: bool) ->
         last = route.at;
         let count = e.stats()?["hd_status_accepts"];
         let f = Frame::read(if route.port == "1" { 1 } else { 3 })?;
+        if toggle {
+            let sample = json!([
+                route.menu[2],
+                f.outputs.3[0],
+                f.hdmi[2],
+                &f.edid[..8],
+                count
+            ]);
+            if previous.as_ref() != Some(&sample) {
+                report(&json!({"observation":sample,"after_change":now()-changed}))?;
+                previous = Some(sample);
+            }
+        }
         check(
             f.owner == e.id && count >= seen && count - seen <= 1,
             "resident counter changed",
         )?;
-        let away = route.away();
+        let away = if route.port == "3" && route.menu[2] == "off" {
+            Some(Away::Earc)
+        } else {
+            route.away()
+        };
         if let Some(kind) = away {
             if gap.is_none() {
                 let mut job = Gap::new(kind, route.at, seen);
@@ -514,12 +585,15 @@ pub(super) fn monitor(e: &mut Engine<'_>, rx: &Receiver<String>, cycle: bool) ->
                 continue;
             }
             g.returned.get_or_insert(route.at);
-            if g.kind == Away::Earc && !g.cancelled {
+            if g.kind == Away::Earc && !g.cancelled && seen == g.count {
                 if !g.pre_activate(e, &route, &f, count)? {
                     sleep(35);
                     continue;
                 }
                 if count > seen {
+                    report(
+                        &json!({"earc_handover":true,"owner":e.id,"count":count,"early":g.armed,"confirmed":now()}),
+                    )?;
                     since = now();
                     seen = count;
                 }
@@ -605,6 +679,18 @@ mod tests {
             issued: 110,
             at: 200,
         }
+    }
+    #[test]
+    fn menu_leads_hardware() {
+        let mut g = Gap::new(Away::Earc, 0, 1);
+        let back = 5_094_157;
+        assert!(g.off_seen(back, back, "On", 1).is_err());
+        g.reduced = true;
+        assert!(!g.off_seen(back, back, "On", 1).unwrap());
+        assert!(g.off_seen(back, back + 50, "On", 2).is_err());
+        assert!(g.off_seen(back, back + 3_000_000, "Off", 1).is_err());
+        assert!(g.off_seen(back, 6_308_627, "Off", 1).unwrap());
+        assert!(g.off_seen(back, 11_541_710, "On", 2).unwrap());
     }
     #[test]
     fn settings() {

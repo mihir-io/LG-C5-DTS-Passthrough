@@ -140,6 +140,121 @@ fn armed(rx: &Receiver<String>) -> Result<()> {
     )?;
     say("armed")
 }
+// A direct ARC settings test owns just one known value for a bounded interval.
+// The guard restores it even if the main process disappears.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Excursion {
+    Auto,
+    Speaker,
+}
+impl Excursion {
+    pub fn mode(self) -> &'static str {
+        if self == Self::Auto {
+            "--c5-auto-guard"
+        } else {
+            "--c5-speaker-guard"
+        }
+    }
+    pub fn key(self) -> &'static str {
+        if self == Self::Auto {
+            "soundOutputDigital"
+        } else {
+            "soundOutput"
+        }
+    }
+    pub fn index(self) -> usize {
+        usize::from(self == Self::Auto)
+    }
+    pub fn target(self) -> &'static str {
+        if self == Self::Auto {
+            "auto"
+        } else {
+            "tv_speaker"
+        }
+    }
+    pub fn away(self) -> [&'static str; 5] {
+        let mut m = ORDINARY;
+        m[self.index()] = self.target();
+        m
+    }
+    pub fn set(self, outbound: bool) -> Result<()> {
+        let (old, new) = if outbound {
+            (ORDINARY, self.away())
+        } else {
+            (self.away(), ORDINARY)
+        };
+        check(menu()? == old, "unowned menu")?;
+        if outbound {
+            check(
+                foreground()? == "3" && owner()? > 0 && !receiver()?.0,
+                "ARC guard scope",
+            )?;
+        }
+        luna(
+            "setting",
+            json!({"category":"sound","settings":{(self.key()):new[self.index()]}}),
+        )?;
+        Ok(())
+    }
+}
+pub(super) fn sound_history() -> Result<String> {
+    let state = luna(
+        "menu",
+        json!({"category":"sound","keys":["prevSoundOutput"]}),
+    )?;
+    state["settings"]["prevSoundOutput"]
+        .as_str()
+        .filter(|s| matches!(*s, "tv_speaker" | "external_arc" | "tv_external_speaker"))
+        .map(str::to_owned)
+        .ok_or("unknown output history")
+}
+pub(super) fn direct_guard(leg: Excursion) -> Result<()> {
+    system()?;
+    let previous = sound_history()?;
+    check(
+        owner()? > 0
+            && foreground()? == "3"
+            && menu()? == ORDINARY
+            && !receiver()?.0
+            && model()? == profile::TRIAL
+            && database()? == [DB, profile::CHANGED]
+            && pins()? == [1, 1],
+        "ARC menu preimage",
+    )?;
+    let rx = receive(std::io::stdin())?;
+    armed(&rx)?;
+    let t = now();
+    let _ = await_release(&rx, t, t + 7_000_000, 6_500_000);
+    for _ in 0..4 {
+        if let Ok(m) = menu() {
+            if m == ORDINARY {
+                break;
+            }
+            check(m == leg.away(), "unrelated sound selection")?;
+            let _ = leg.set(false);
+        }
+        sleep(550);
+    }
+    sleep(500);
+    check(menu()? == ORDINARY, "ARC menu rollback")?;
+    let current = sound_history()?;
+    if current != previous && leg == Excursion::Speaker {
+        check(
+            matches!(current.as_str(), "tv_speaker" | "external_arc"),
+            "unexpected speaker history",
+        )?;
+        luna(
+            "setting",
+            json!({"category":"sound","settings":{"prevSoundOutput":previous}}),
+        )?;
+        sleep(450);
+    }
+    check(
+        menu()? == ORDINARY && sound_history()? == previous,
+        "ARC history readback",
+    )?;
+    say("restored")
+}
 pub(super) fn setting_guard() -> Result<()> {
     system()?;
     check(
@@ -213,6 +328,16 @@ pub(super) fn armed_guard(mode: &str) -> Result<Guard> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn direct_menu_scope() {
+        for trip in [Excursion::Auto, Excursion::Speaker] {
+            let mut menu = trip.away();
+            assert_ne!(menu, ORDINARY);
+            assert_eq!(menu[trip.index()], trip.target());
+            menu[trip.index()] = ORDINARY[trip.index()];
+            assert_eq!(menu, ORDINARY);
+        }
+    }
     #[test]
     fn incomplete_lines_do_not_arm() {
         let rx = receive(&b"tick"[..]).unwrap();

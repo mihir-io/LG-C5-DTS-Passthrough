@@ -320,10 +320,19 @@ pub(super) fn run(mode: &str) -> Result<()> {
         "--c5-driver-guard" => guard::driver_guard(),
         "--c5-model-guard" => guard::model_guard(),
         "--c5-setting-guard" => guard::setting_guard(),
+        "--c5-auto-guard" => guard::direct_guard(guard::Excursion::Auto),
+        "--c5-speaker-guard" => guard::direct_guard(guard::Excursion::Speaker),
+        "--c5-arc-auto" => {
+            session(|b, id, t, p, d| live::menu_test(b, id, t, p, d, guard::Excursion::Auto))
+        }
+        "--c5-arc-speaker" => {
+            session(|b, id, t, p, d| live::menu_test(b, id, t, p, d, guard::Excursion::Speaker))
+        }
         "--c5-recovery-check" => recovery_check(),
         "--c5-pcm" => pcm_trial(),
         "--c5-trial" => session(live::trial),
         "--c5-switch" => session(live::switch),
+        "--c5-toggle" => session(live::toggle),
         "--c5-resident" => session(live::watch),
         "--c5-rehearse" => driver::rehearsal(false),
         "--c5-audit" => driver::rehearsal(true),

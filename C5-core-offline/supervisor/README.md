@@ -1,34 +1,28 @@
 # C5 ARC and eARC supervisor
 
-This crate contains the decision process for the C5. It builds for 32-bit ARM Linux with musl. The crate forbids unsafe Rust. That guarantee covers this crate's source code. It does not extend to the standard library, dependencies, the existing C driver or the rest of webOS.
+One Rust executable handles device observations, audio decisions, driver control and recovery on the test C5. The audio driver is [upstream C](../../upstream/README.md). The crate forbids unsafe Rust in its own sources. That check covers neither dependencies nor the kernel or driver.
 
-The executable stays in an anonymous memory file on the TV. It takes one versioned session over standard input, emits JSON decisions and has no device writer or shell command interface. Nothing starts automatically on boot. The current experiments still need the laptop, a Python device adapter and independent driver and model rollback processes. The guarded model selection temporarily touches the TV's configuration database. A power loss before cleanup could interrupt restoration.
+This is a bounded experiment for one firmware build, HDMI layout and set of measured receiver profiles. A workstation coordinates the external sources and checks the result. Nothing starts at boot. The active experiment temporarily changes a flash-backed LG model setting. Independent guards can restore it after an ordinary failure. Loss of power or a kernel hang can prevent recovery.
 
-## Native device modes
+## Build and check
 
-The same executable also has a native webOS interface. Run `python -B native_build.py` from the parent directory to build and replay it. The host stages a hash-checked archive in a private temporary directory on the C5's RAM filesystem and removes the listed files at exit. The `--c5-inspect` mode reads the installed LG services, audio hardware, configuration hashes and all four input EDIDs. The original in-memory Python loader is retained for historical comparisons.
+Run these commands in this directory on Linux with a recent Rust toolchain.
 
-The guard test runs separate processes from this same executable and checks both rolling and absolute deadlines. The compatibility rehearsal compares all eight pinned stock module digests and the exact upstream image. The audio diagnostic uses the package's self-unloading mode and verifies a new, complete PCM report. The native loader implements the compatibility checks for this build in Rust. It does not invoke the Python embedded in the legacy shell loader. Both the upstream binary and the private inputs are deliberately excluded from source control.
-
-## What the supervisor controls
-
-* [ARC](src/arc.rs) checks the Yamaha handshake, the full measured HDMI profiles, both restricted source readbacks, decoder ownership, clock, output, underflow and stable intervals. Only HDMI 1 and 3 can be targeted. Both get core only. A settings excursion suspends playback until the return is measured.
-* [eARC](src/earc.rs) evaluates route, timing, clock, format and menu events and decides whether the resident lease can renew. Early audio status remains provisional until physical activation and matching output evidence. [EDID repair](src/repair.rs) allows one publication on a verified return to stock. LG regeneration requires no pulse.
-* [Output validation](src/output.rs) matches the driver acceptance with the relevant codec, decoder slot, sample rate, channel count and callback window. The timer uses microseconds from boot. A decoder label alone does not establish output.
-* [The protocol](src/main.rs) rejects invalid requests, owner changes and time regressions. The interactive worker times out after 12 seconds without a complete message. The on-device adapter has its own reply deadline. A worker failure ends permission to proceed. The independent watchdogs retain their original deadlines.
-
-## Build and validation
-
-Run the following commands from the parent project in its existing Python environment. The build script uses the designated SSH builder, sends only the crate source and lockfile, runs rustfmt, Clippy and tests, builds Linux and ARM release artifacts and checks the returned ELF digest. The untracked build directory holds the executable and validation reports. No TV connection is used by these three commands.
-
-```text
-python -B rust_build.py
-python -B rust_replay.py
-python -B rust_faults.py
+```sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo build --release --locked
 ```
 
-Replay runs the same decision logic on native Linux and under ARM emulation. Historical recordings were sampled at different cadences. The translator aligns the closest decoder row to each clock reading, uses the measured fast-sampler windows for early status, and reconstructs the normalized route for recovery traces that contain only EDID events. The replay checks observed outcomes and compares the complete decision sequences across architectures. It cannot establish timing or sound at the Yamaha.
+The TV build uses the `armv7-unknown-linux-musleabihf` target and an ARM cross linker. Compiling the supervisor does not produce the kernel module. Device experiments require a matching separately built module, the original measured profiles and an external test source. Private recordings and device credentials are excluded. See [validation](VALIDATION.md) for the tested combinations and limits.
 
-[The test loader](../rust_host.py) requires matching local build, replay, fault and on-device replay hashes before live use. [The ARC controller](../arc_live.py) uses Rust for the restricted core experiments. [The eARC controller](../rust_earc.py) binds the same executable to the resident sampler. [The lab adapter](../rust_lab.py) pins current boot identity to a verified OREI configuration. The original Python record builders and result verifiers remain available for independent comparisons.
+## How a session works
 
-The device adapters still execute vetted reads, device-specific preconditions, EDID transactions, high-rate monitoring, test choreography and rollback. They can veto an unsafe operation independently. This is a supervised test setup. It is not a standalone boot service.
+1. [Device inspection](src/device/mod.rs) checks the firmware, services, receiver, menu, database hashes, four HDMI EDIDs and stock PCM. [Driver checks](src/device/driver.rs) compare the selected audio module and eight stock module digests against the tested build.
+2. [Guards](src/device/guard.rs) run as separate processes of the same binary. They own the temporary model, driver and eARC setting. They use message deadlines and hard time limits so a lost controller cannot renew a session indefinitely.
+3. [Live monitoring](src/device/live.rs) correlates audio counters, source format, decoder slot, underflow and clock checks. [Direct ARC](src/arc.rs) restricts inputs 1 and 3 to DTS core. [eARC](src/earc.rs) supports core and HD. [Output verification](src/output.rs) requires a fresh matching driver callback.
+4. [Resident monitoring](src/device/resident.rs) tracks input, HDMI presence, display and sound changes. It suspends recovery on conflicting user actions. [EDID repair](src/repair.rs) checks the measured profile before allowing a targeted update.
+5. [Restoration](src/device/profile.rs) checks ownership before changing each input, verifies the original device records and checks PCM after driver removal. A delayed HDMI 3 record has a narrowly scoped refresh path.
+
+The device modes use fixed operations. The JSON decision interface and `--replay` exercise the same policy code without opening an active hardware session. The original comparison scripts, lab orchestration and measurements are retained on the development workstation. The native C5 path has no Python dependency.

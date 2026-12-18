@@ -10,6 +10,9 @@ const EARLY: &str = "2c0f7f07150750570600675400";
 const LIMITED: &str = "290957071507503d04c0";
 const DIRECT: &str = "26095707150750";
 const WIDE: &str = "2c0957071507503d1ec05f7e07";
+const NEW2: &str = "51ef42c97d22131562db44fb9dcb623c2edeb9749f3221033bc794056a9757e5";
+const REDUCED3: &str = "08cd84dc0e43740cb014213995a46cb130e30e083e9f15ff593089e5e699f415";
+const SECOND: &str = "320f7f071507505706003d1ec05f7e07670400";
 
 pub(super) fn launch(port: u8) -> Result<()> {
     check(matches!(port, 1 | 3), "input selection")?;
@@ -217,6 +220,38 @@ fn cycle(base: &Snapshot) -> Result<()> {
     sleep(2100);
     Ok(())
 }
+// LG can reacquire eARC on the selected input while the inactive input
+// retains the reduced profile. Never publish over a disabled control row.
+fn reduced_row(c: &Value) -> bool {
+    c["data"].as_array().is_some_and(|rows| {
+        let mut port = rows.iter().filter(|v| v["inputPort"] == 3);
+        port.next().is_some_and(|v| {
+            v["inputType"] == "hdmi" && v["ctrlType"] == 1 && v["sads"] == "" && v["sadb"] == ""
+        }) && port.next().is_none()
+    })
+}
+fn reset_templates(base: &Snapshot) -> Result<Value> {
+    check(
+        absent()?
+            && model()? == "TrueHD"
+            && database()? == base.db
+            && foreground()? == "1"
+            && services()? == base.services
+            && cache()? == base.cache
+            && menu()? == ORDINARY
+            && pins()? == [1, 1]
+            && receiver()?.1["templates"] == json!([DTS, SECOND, DTS, SECOND]),
+        "template owner",
+    )?;
+    let g = guard::armed_guard("--c5-setting-guard")?;
+    let off = toggle(false);
+    sleep(4600);
+    g.finish("restored")?;
+    off?;
+    await_receiver(true)?;
+    sleep(1200);
+    await_receiver(true)
+}
 pub(super) fn finish(base: &Snapshot) -> Result<()> {
     // The module must have been removed before doing any publication. The
     // preimage check is never relaxed, even on a watchdog timeout.
@@ -235,9 +270,28 @@ pub(super) fn finish(base: &Snapshot) -> Result<()> {
     }
     check(ok, "model did not restore")?;
     home()?;
-    let mut rec;
-    await_receiver(base.enhanced)?;
+    let mut rec = await_receiver(base.enhanced)?;
     if base.enhanced {
+        if edid(3)? == REDUCED3 {
+            let p = ports()?;
+            check(
+                reduced_row(&controls()?) && display()? == base.display && p[3] == STOCK4,
+                "unexpected reduced input",
+            )?;
+            if rec["templates"][0] == DTS {
+                check(p[0] == NEW1 && p[1] == NEW2, "different eARC proposal")?;
+                rec = reset_templates(base)?;
+            }
+            let p = ports()?;
+            check(
+                rec == base.receiver && p[0..2] == base.ports[0..2] && p[3] == STOCK4,
+                "unconfirmed stock templates",
+            )?;
+            if p[2] == REDUCED3 {
+                check(reduced_row(&controls()?), "HDMI 3 already changed")?;
+                cycle(base)?;
+            }
+        }
         for (p, held) in [(3, NEW3), (1, NEW1)] {
             let cur = edid(p)?;
             if cur == held {
@@ -249,23 +303,7 @@ pub(super) fn finish(base: &Snapshot) -> Result<()> {
         }
         rec = await_receiver(true)?;
         if rec["templates"][0] == DTS {
-            check(
-                services()? == base.services
-                    && cache()? == base.cache
-                    && menu()? == ORDINARY
-                    && pins()? == [1, 1],
-                "template owner",
-            )?;
-            // An independent copy of this executable owns the On action.
-            let mut g = guard::Guard::start("--c5-setting-guard")?;
-            g.send("armed")?;
-            g.expect("armed", 1800)?;
-            let off = toggle(false);
-            sleep(4600);
-            g.finish("restored")?;
-            off?;
-            rec = await_receiver(true)?;
-            sleep(1200)
+            rec = reset_templates(base)?;
         }
     } else {
         if ports()? != base.ports || await_receiver(false)? != base.receiver {
@@ -301,6 +339,22 @@ pub(super) fn finish(base: &Snapshot) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn disabled_hdmi3_only() {
+        let row = json!({"inputType":"hdmi","ctrlType":1,"inputPort":3,"sads":"","sadb":""});
+        assert!(reduced_row(&json!({"data":[row]})));
+        assert!(!reduced_row(&json!({"data":[row,row]})));
+        for (k, v) in [
+            ("inputPort", json!(1)),
+            ("ctrlType", json!(2)),
+            ("sads", json!(DTS)),
+            ("sadb", json!("835f0000")),
+        ] {
+            let mut x = row.clone();
+            x[k] = v;
+            assert!(!reduced_row(&json!({"data":[x]})));
+        }
+    }
     #[test]
     fn no_hd_on_direct() {
         for p in [1, 3] {

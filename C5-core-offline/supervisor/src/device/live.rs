@@ -242,7 +242,13 @@ impl Engine<'_> {
         self.beat()?;
         Ok(msg)
     }
-    fn play(&mut self, rx: &Receiver<String>, codec: &str, from: u64) -> Result<()> {
+    fn play(
+        &mut self,
+        rx: &Receiver<String>,
+        codec: &str,
+        from: u64,
+        expected_count: u64,
+    ) -> Result<()> {
         let hd = self.base.enhanced;
         let mut source = now();
         let mut next = 0;
@@ -275,7 +281,7 @@ impl Engine<'_> {
             let count = self.stats()?["hd_status_accepts"];
             let f = Frame::read(3)?;
             check(
-                f.owner == self.id && count <= 1,
+                f.owner == self.id && count <= expected_count,
                 "unexpected source lifecycle",
             )?;
             let action = if hd {
@@ -297,7 +303,7 @@ impl Engine<'_> {
                 "hd"
             };
             if action["action"] == expected
-                && count == 1
+                && count == expected_count
                 && f.hdmi[2] == codec
                 && f.hdmi[3] == hz
                 && f.output(hd)
@@ -335,11 +341,18 @@ impl Engine<'_> {
                             "output evidence",
                         )?;
                         let cb = verified["callback"].as_u64().ok_or("output clock")?;
-                        let steady = if hd { since.max(cb) } else { cb };
-                        check(now() - steady >= 2_300_000 || !hd, "carrier too short")?;
+                        let (steady, end) = if hd {
+                            (since.max(cb), f.end)
+                        } else {
+                            self.policy.as_ref().ok_or("ARC session")?.a.interval()?
+                        };
+                        check(
+                            end >= steady && end - steady >= if hd { 2_300_000 } else { 1_600_000 },
+                            "carrier too short",
+                        )?;
                         return report(
                             &json!({"verified":codec,"hz":hz,"owner":self.id,"count":count,"start":from,"callback":cb,
- "since":steady,"steady_us":now()-steady,"samples":samples,"underflow":uf}),
+ "since":steady,"steady_us":end-steady,"samples":samples,"underflow":uf}),
                         );
                     }
                 }
@@ -352,10 +365,141 @@ impl Engine<'_> {
         }
         Err("signal not verified before deadline")
     }
-    fn clip(&mut self, rx: &Receiver<String>, switch: bool) -> Result<()> {
+    fn arc_cycle(&mut self, rx: &Receiver<String>) -> Result<()> {
+        let mut host = now();
+        for p in [1u8, 3] {
+            self.event("change", json!({"to":p}))?;
+            let start = now();
+            profile::launch(p)?;
+            let mut since = None;
+            loop {
+                check(
+                    now() - self.start < 30_500_000 && now() - start < 6_300_000,
+                    "direct ARC window",
+                )?;
+                match rx.try_recv() {
+                    Ok(x) if x == "tick" => host = now(),
+                    Err(TryRecvError::Empty) => (),
+                    _ => return Err("source stopped on ARC"),
+                }
+                check(now() - host < 3_500_000, "source timeout")?;
+                let n = self.stats()?["hd_status_accepts"];
+                let f = Frame::read(p as usize)?;
+                let a = self.event("frame", json!({"frame":f}))?;
+                self.beat()?;
+                if a["action"] == "stable" {
+                    let t = *since.get_or_insert(now());
+                    if now() - t >= if p == 1 { 250_000 } else { 950_000 } {
+                        let answer = self.event("verify", json!({"log":driver::log(start)?}))?;
+                        check(answer["action"] == "verified", "ARC callback")?;
+                        if p == 1 {
+                            report(&json!({"away_pcm":true}))?;
+                        } else {
+                            let (begin, end) =
+                                self.policy.as_ref().ok_or("ARC session")?.a.interval()?;
+                            report(
+                                &json!({"format":"DTS","callback":answer["callback"],"count":n,"owner":self.id}),
+                            )?;
+                            report(
+                                &json!({"resumed":"DTS","count":n,"owner":self.id,"steady_us":end-begin,"underflow":f.underflow()?}),
+                            )?;
+                        }
+                        break;
+                    }
+                }
+                sleep(98)
+            }
+        }
+        Ok(())
+    }
+    fn excursion(&mut self, leg: guard::Excursion) -> Result<()> {
+        check(
+            !self.base.enhanced
+                && now() - self.start < 18_000_000
+                && menu()? == ORDINARY
+                && self.stats()?["hd_status_accepts"] == 1
+                && foreground()? == "3",
+            "ARC excursion window",
+        )?;
+        let old = guard::sound_history()?;
+        self.event("change", json!({"to":0}))?;
+        self.beat()?;
+        let rollback = guard::armed_guard(leg.mode())?;
+        let changed = now();
+        let outward = (|| {
+            leg.set(true)?;
+            let mut seen = false;
+            while now() - changed < 3_300_000 {
+                let f = Frame::read(3)?;
+                check(
+                    self.event("frame", json!({"frame":f}))?["action"] == "suspend",
+                    "ARC not suspended",
+                )?;
+                self.stats()?;
+                self.beat()?;
+                if !seen && now() - changed > 870_000 {
+                    check(
+                        menu()? == leg.away() && foreground()? == "3",
+                        "ARC menu transition",
+                    )?;
+                    seen = true;
+                    report(&json!({"excursion":leg.target(),"owner":self.id}))?;
+                }
+                sleep(115)
+            }
+            check(seen && menu()? == leg.away(), "ARC excursion missing")
+        })();
+        rollback.finish("restored")?;
+        outward?;
+        check(
+            menu()? == ORDINARY && guard::sound_history()? == old,
+            "ARC previous setting",
+        )?;
+        loop {
+            check(
+                now() - self.start < 24_900_000 && foreground()? == "3",
+                "ARC handshake deadline",
+            )?;
+            self.stats()?;
+            self.beat()?;
+            let f = Frame::read(3)?;
+            self.event("frame", json!({"frame":f}))?;
+            if f.output(false)
+                && receiver()
+                    .is_ok_and(|(hd, r)| !hd && r["templates"][0] == "2c0957071507503d1ec05f7e07")
+            {
+                break;
+            }
+            sleep(215);
+        }
+        self.restrict(false)?;
+        check(
+            now() - self.start < 26_900_000 && menu()? == ORDINARY && foreground()? == "3",
+            "ARC resume deadline",
+        )?;
+        report(&json!({"restored_menu":leg.target(),"owner":self.id}))
+    }
+    fn clip(&mut self, rx: &Receiver<String>, plan: Plan) -> Result<()> {
+        let switch = plan == Plan::Switch;
+        let toggle = plan == Plan::Toggle;
         if !self.base.enhanced {
             self.restrict(true)?;
         }
+        self.stream(rx, switch, toggle, 1)?;
+        if let Plan::Menu(leg) = plan {
+            self.excursion(leg)?;
+            self.stream(rx, false, false, 2)?;
+        }
+        self.event("close", json!({}))?;
+        Ok(())
+    }
+    fn stream(
+        &mut self,
+        rx: &Receiver<String>,
+        switch: bool,
+        toggle: bool,
+        count: u64,
+    ) -> Result<()> {
         let from = now();
         self.beat()?;
         let codec = self.source(rx)?;
@@ -363,9 +507,11 @@ impl Engine<'_> {
             if self.base.enhanced {
                 profile::launch(3)?;
             }
-            self.play(rx, &codec, from)?;
-            if switch {
-                resident::monitor(self, rx, true)?;
+            self.play(rx, &codec, from, count)?;
+            if switch && !self.base.enhanced {
+                self.arc_cycle(rx)?;
+            } else if switch || toggle {
+                resident::monitor(self, rx, true, toggle)?;
             }
             Ok(())
         })();
@@ -382,16 +528,27 @@ impl Engine<'_> {
             check(msg == "tick", "source stop response")?;
         }
         result?;
-        self.beat()?;
-        self.event("close", json!({}))?;
-        Ok(())
+        self.beat()
     }
 }
 #[derive(PartialEq)]
 enum Plan {
+    Menu(guard::Excursion),
     Clip,
     Switch,
+    Toggle,
     Resident,
+}
+pub(super) fn menu_test(
+    base: &Snapshot,
+    id: u64,
+    start: u64,
+    p: &mut guard::Guard,
+    d: &mut guard::Guard,
+    leg: guard::Excursion,
+) -> Result<()> {
+    check(!base.enhanced, "requires direct ARC")?;
+    run(base, id, start, p, d, Plan::Menu(leg))
 }
 pub(super) fn trial(
     base: &Snapshot,
@@ -410,6 +567,16 @@ pub(super) fn switch(
     d: &mut guard::Guard,
 ) -> Result<()> {
     run(base, id, start, p, d, Plan::Switch)
+}
+pub(super) fn toggle(
+    base: &Snapshot,
+    id: u64,
+    start: u64,
+    p: &mut guard::Guard,
+    d: &mut guard::Guard,
+) -> Result<()> {
+    check(base.enhanced, "requires eARC")?;
+    run(base, id, start, p, d, Plan::Toggle)
 }
 pub(super) fn watch(
     base: &Snapshot,
@@ -454,11 +621,15 @@ fn run(
     )?;
     engine.stats()?;
     let result = if plan == Plan::Resident {
-        resident::monitor(&mut engine, &rx, false)
+        resident::monitor(&mut engine, &rx, false, false)
     } else {
-        engine.clip(&rx, plan == Plan::Switch)
+        engine.clip(&rx, plan)
     };
-    let count = engine.sampler.finish()?;
+    let counts = engine.sampler.finish();
+    if result.is_err() || counts.is_err() {
+        report(&json!({"stopped":result.err(),"sampler_error":counts.as_ref().err()}))?;
+    }
+    let count = counts?;
     report(&json!({"counter_samples":count,"session_us":now()-engine.start}))?;
     result
 }

@@ -191,7 +191,17 @@ impl Earc {
         }
         let cb = crate::output::verify(log, start, at, &codec, slot, true)?;
         if let Some(first) = self.first {
-            check(cb.abs_diff(first) < 800_000, "stale output")?
+            check(cb.abs_diff(first) < 800_000, "stale output")?;
+            // The early path can finish without a normal route sample in
+            // between. Commit the verified counter once. A later sample
+            // during cable debounce must still reject a *new* acceptance.
+            let prior = self.arm.as_ref().ok_or("missing counter baseline")?.count;
+            let next = prior.checked_add(1).ok_or("exhausted acceptance counter")?;
+            check(
+                self.accepts.is_none_or(|v| v == prior || v == next),
+                "unrelated status while pending",
+            )?;
+            self.accepts = Some(next);
         }
         self.arm = None;
         self.first = None;
@@ -284,5 +294,46 @@ impl Earc {
         };
         Ok(json!({"action":phase,"renew":renew && self.arm.is_none() &&
    (phase=="suspend" || self.menu_at.is_none_or(|t|at.saturating_sub(t)<4_000_000))}))
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn sample(count: u64, pins: [u8; 2]) -> Route {
+        serde_json::from_value(
+            json!({"front":"3","menu":["external_arc","passThrough","on"],
+            "codec":"DTS_HD","hz":"192000","decoder":"HDMI_PORT1","started":"1","mute":"0",
+            "hardware":"On","output_mute":"0","clock":["1","1","1","1"],"profile":P3,
+            "activation":"eARC","cables":pins,"accepts":count}),
+        )
+        .unwrap()
+    }
+    #[test]
+    fn early_status_is_recorded_once_during_debounce() {
+        let mut e = Earc::default();
+        e.route(10, sample(1, [1, 0])).unwrap();
+        e.arm(
+            2_000_000,
+            Arm {
+                sample: 1_900_000,
+                armed: 2_000_000,
+                back: 100,
+                count: 1,
+            },
+        )
+        .unwrap();
+        e.candidate(2_010_000, sample(2, [1, 1])).unwrap();
+        e.confirm(2_110_000, sample(2, [1, 1])).unwrap();
+        let log=["[2.004000] hd status codec=7 output-type=3 matched=0 adec0-codec=51 started=1 decoder=0: accepted",
+        "[2.005000] eARC Output Format : 1, 192000",
+        "[2.006000] _cb_output_status ARC ??? 8 ch 0 acmod 192000 Hz"].map(String::from);
+        assert!(e.proof(100, 2_120_000, "DTS_HD".into(), 0, &[]).is_err());
+        assert_eq!(e.accepts, Some(1));
+        e.proof(100, 2_120_000, "DTS_HD".into(), 0, &log).unwrap();
+        assert_eq!(
+            e.route(2_150_000, sample(2, [1, 1])).unwrap()["action"],
+            "suspend"
+        );
+        assert!(e.route(2_400_000, sample(3, [1, 1])).is_err());
     }
 }
