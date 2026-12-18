@@ -662,6 +662,17 @@ enum Plan {
     Switch,
     Toggle,
     Resident,
+    Independent,
+}
+pub(super) fn independent(
+    base: &Snapshot,
+    id: u64,
+    start: u64,
+    p: &mut guard::Guard,
+    d: &mut guard::Guard,
+) -> Result<()> {
+    check(base.enhanced, "requires eARC")?;
+    run(base, id, start, p, d, Plan::Independent)
 }
 pub(super) fn menu_test(
     base: &Snapshot,
@@ -730,7 +741,6 @@ fn run(
     driver: &mut guard::Guard,
     plan: Plan,
 ) -> Result<()> {
-    let rx = guard::receive(std::io::stdin())?;
     let sampler = Sampler::start(id, base.enhanced)?;
     let mut engine = Engine {
         base,
@@ -755,12 +765,17 @@ fn run(
         },
     )?;
     engine.stats()?;
-    let result = if let Plan::Outputs(playing) = plan {
-        resident::exercise(&mut engine, &rx, playing)
-    } else if plan == Plan::Resident {
-        resident::monitor(&mut engine, &rx, false, false)
+    let result = if plan == Plan::Independent {
+        standalone::listen(&mut engine)
     } else {
-        engine.clip(&rx, plan)
+        let rx = guard::receive(std::io::stdin())?;
+        if let Plan::Outputs(playing) = plan {
+            resident::exercise(&mut engine, &rx, playing)
+        } else if plan == Plan::Resident {
+            resident::monitor(&mut engine, &rx, false, false)
+        } else {
+            engine.clip(&rx, plan)
+        }
     };
     let counts = engine.sampler.finish();
     if result.is_err() || counts.is_err() {

@@ -215,14 +215,28 @@ fn inspect() -> Result<()> {
 fn session(
     test: impl FnOnce(&Snapshot, u64, u64, &mut guard::Guard, &mut guard::Guard) -> Result<()>,
 ) -> Result<()> {
+    prepared_session(false, test)
+}
+fn prepared_session(
+    native: bool,
+    test: impl FnOnce(&Snapshot, u64, u64, &mut guard::Guard, &mut guard::Guard) -> Result<()>,
+) -> Result<()> {
     system()?;
     let base = Snapshot::read()?;
     base.stock()?;
     stable_pcm(base.enhanced, 0)?;
     driver::compatible()?;
-    let mut profile_owner = guard::armed_guard("--c5-model-guard")?;
+    let mut profile_owner = guard::armed_guard(if native {
+        "--c5-native-guard"
+    } else {
+        "--c5-model-guard"
+    })?;
     let result = (|| {
-        profile::activate(&base)?;
+        if native {
+            standalone::prepare(&base, &mut profile_owner)?;
+        } else {
+            profile::activate(&base)?;
+        }
         profile_owner.send("tick")?;
         let mut driver = guard::armed_guard("--c5-driver-guard")?;
         let body = (|| {
@@ -322,6 +336,9 @@ pub(super) fn run(mode: &str) -> Result<()> {
     match mode {
         "--c5-edid-replay" => edid::replay(),
         "--c5-watch" => standalone::watch(false),
+        "--c5-native-check" => standalone::rehearsal(),
+        "--c5-native-run" => prepared_session(true, live::independent),
+        "--c5-native-guard" => guard::model_guard(true),
         "--c5-survey" => standalone::watch(true),
         "--c5-edid-audit" => standalone::exercise(false),
         "--c5-edid-exercise" => standalone::exercise(true),
@@ -340,7 +357,7 @@ pub(super) fn run(mode: &str) -> Result<()> {
         "--c5-input-guard" => guard::input_guard(),
         "--c5-sync" => profile::sync_stock(),
         "--c5-driver-guard" => guard::driver_guard(),
-        "--c5-model-guard" => guard::model_guard(),
+        "--c5-model-guard" => guard::model_guard(false),
         "--c5-setting-guard" => guard::setting_guard(),
         "--c5-auto-guard" => guard::direct_guard(guard::Excursion::Auto),
         "--c5-speaker-guard" => guard::direct_guard(guard::Excursion::Speaker),

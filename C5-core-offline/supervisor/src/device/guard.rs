@@ -37,8 +37,11 @@ pub(super) struct Guard {
 }
 impl Guard {
     pub fn start(mode: &str) -> Result<Self> {
-        let exe = std::env::current_exe().map_err(|_| "worker image")?;
-        let mut p = Command::new(exe)
+        // The RAM launcher can unlink the worker as soon as its controller
+        // exits. A surviving model guard still needs to spawn the setting
+        // guard for LG's refresh. Open our own mapped image directly, even
+        // if its old pathname has disappeared or has been reused.
+        let mut p = Command::new("/proc/self/exe")
             .arg(mode)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -301,7 +304,7 @@ pub(super) fn setting_guard() -> Result<()> {
     }
     Err("setting rollback")
 }
-pub(super) fn model_guard() -> Result<()> {
+pub(super) fn model_guard(native: bool) -> Result<()> {
     system()?;
     let base = Snapshot::read()?;
     base.stock()?;
@@ -312,7 +315,11 @@ pub(super) fn model_guard() -> Result<()> {
     if reason != "release" {
         sleep(3900)
     }
-    profile::finish(&base)?;
+    if native {
+        profile::native_restore(&base)?;
+    } else {
+        profile::finish(&base)?;
+    }
     say("restored")
 }
 pub(super) fn driver_guard() -> Result<()> {

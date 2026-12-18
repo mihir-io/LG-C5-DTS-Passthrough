@@ -339,6 +339,10 @@ fn reset_templates(base: &Snapshot) -> Result<Value> {
             && receiver()?.1["templates"] == json!([DTS, SECOND, DTS, SECOND]),
         "template owner",
     )?;
+    refresh_earc()
+}
+
+fn refresh_earc() -> Result<Value> {
     let g = guard::armed_guard("--c5-setting-guard")?;
     let off = toggle(false);
     sleep(4600);
@@ -348,7 +352,7 @@ fn reset_templates(base: &Snapshot) -> Result<Value> {
     sleep(1200);
     await_receiver(true)
 }
-pub(super) fn finish(base: &Snapshot) -> Result<()> {
+fn restore_model(base: &Snapshot) -> Result<()> {
     // The module must have been removed before doing any publication. The
     // preimage check is never relaxed, even on a watchdog timeout.
     let limit = now() + 18_000_000;
@@ -366,6 +370,73 @@ pub(super) fn finish(base: &Snapshot) -> Result<()> {
     }
     check(ok, "model did not restore")?;
     home()?;
+    check(database()? == base.db, "model database changed")
+}
+
+// The lab starts with stock LG settings. An already correct profile must
+// never cause a reconnect. For the initial transition or rollback only,
+// let LG refresh stale templates once under a second settings watchdog.
+pub(super) fn regenerate(base: &Snapshot, enabling: bool) -> Result<()> {
+    let (expected, db, old) = if enabling {
+        (TRIAL, CHANGED, STOCK1)
+    } else {
+        ("TrueHD", FACTORY, NEW1)
+    };
+    let s = Snapshot::read()?;
+    check(
+        base.enhanced
+            && s.enhanced
+            && s.absent
+            && s.owner == 0
+            && s.model == expected
+            && s.db == [DB, db]
+            && s.ports[0] == old
+            && s.front == "1"
+            && s.pins == base.pins
+            && s.menu == base.menu
+            && s.display == base.display
+            && s.services == base.services
+            && s.cache == base.cache
+            && s.receiver["caps"] == base.receiver["caps"]
+            && s.receiver["port"] == base.receiver["port"],
+        "unowned eARC refresh",
+    )?;
+    let templates = &s.receiver["templates"];
+    check(
+        if enabling {
+            templates == &base.receiver["templates"] && s.ports[1] == base.ports[1]
+        } else {
+            s.ports[1] == NEW2
+                && (templates == &json!([DTS, SECOND, DTS, SECOND])
+                    || templates == &json!([DTS, SECOND, SECOND, SECOND]))
+        },
+        "unrecognized LG templates",
+    )?;
+    refresh_earc()?;
+    stable_pcm(true, 0)?;
+    Ok(())
+}
+
+pub(super) fn native_restore(base: &Snapshot) -> Result<()> {
+    restore_model(base)?;
+    await_receiver(true)?;
+    if edid(1)? == NEW1 {
+        regenerate(base, false)?;
+    }
+    let s = Snapshot::read()?;
+    if matches!(s.ports[2].as_str(), REDUCED3 | NEW3)
+        && s.ports[0..2] == base.ports[0..2]
+        && s.ports[3] == STOCK4
+    {
+        cycle(base)?;
+    }
+    check(Snapshot::read()? == *base, "LG profile restoration")?;
+    stable_pcm(true, 0)?;
+    Ok(())
+}
+
+pub(super) fn finish(base: &Snapshot) -> Result<()> {
+    restore_model(base)?;
     let mut rec = await_receiver(base.enhanced)?;
     if base.enhanced {
         if edid(3)? == REDUCED3 {

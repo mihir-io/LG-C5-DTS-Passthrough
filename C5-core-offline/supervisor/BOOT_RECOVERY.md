@@ -1,6 +1,6 @@
 # C5 recovery if SSH is unavailable
 
-**Decision for firmware 33.31.69** — leave the saved model at `TrueHD` between trials. No independent way to restore the factory key before LG consumes it has been verified on this TV. There was no reboot, simulated failure on the TV, reset, installation or write to a TV setting during this investigation.
+**Lab policy for firmware 33.31.69** — keep `TrueHD+dts` enabled across playback checks in the same guarded session. Return to `TrueHD` when the temporary session ends. A permanent installation could retain the enabled value across normal starts. No independent way to restore the factory key before LG consumes it has been verified on this TV. The initial offline investigation was followed by the two controlled startup trials below.
 
 ## What survives
 
@@ -8,7 +8,9 @@ The live lab path asked LG's configuration service to save one key. An independe
 
 A fully saved override should survive loss of power. The [GLib helper](https://docs.gtk.org/glib/func.file_set_contents.html) uses consistent replacement for an existing nonempty file. [Durability is a separate guarantee](https://docs.gtk.org/glib/flags.FileSetContentsFlags.html). An interruption around the replacement could leave either version, including during rollback. Readback alone does not prove a durable write.
 
-A boot with the override on disk has not been tested. [Quick Start+](https://www.lg.com/us/support/help-library/how-to-turn-quick-start-on-or-off-on-your-lg-tv--20155512833565) can leave the TV in standby. Verify an actual new boot before drawing conclusions. A saved model value cannot reload the temporary driver, reestablish per-input EDIDs or apply the badge changes.
+On this set both a normal software restart and a physical power interruption preserved the completed, flushed override. The temporary driver, badge and custom startup scripts were absent. The software restart found the override in memory and on disk at 32.79 seconds and restored it before LG's final boot milestone. On the physical outage trial LG completed startup at 34.42 seconds. The setting was still active at 53.19 seconds, with unmuted 48 kHz PCM over eARC. All six monitored services were active with zero automatic restarts. The kernel boot ID repeated across the power cut. We checked the uptime reset, startup logs and the actual disconnection.
+
+LG generated both DTS descriptors on all four sockets without the driver. This did not enable the kernel audio path by itself. After single-key rollback the previous offer stayed on two ports for over a minute. A stock restart and selection of the inactive source restored all four EDID hashes, both database hashes and normal audio. The checks cover this firmware with the measured eARC receiver. They do not cover power loss during a write, an automatically loaded module or a firmware update. No deliberate interruption of a write is planned.
 
 ## Evidence from this set
 

@@ -17,6 +17,28 @@ fn fixture(port: usize, off: usize, sound: &str) -> Vec<u8> {
 const STOCK: &str = "2c0f7f07150750570600675400";
 const FULL: &str = "320f7f071507505706003d1ec05f7e07675400";
 #[test]
+fn lg_order_is_preserved_only_with_exact_compatible_descriptors() {
+    for n in 1..=4 {
+        for full in [
+            FULL,
+            "320957071507505707013d1ec05f7e07670407",
+            "320f7f071507505706006754005f7e073d1ec0",
+        ] {
+            let b = fixture(n, 128, full);
+            let keep = plan(n, &b, Offer::Hd).unwrap();
+            assert!(keep.unchanged());
+            assert_eq!(keep.target, full);
+            let narrow = plan(n, &b, Offer::Core).unwrap();
+            assert!(!narrow.unchanged());
+            assert!(narrow.target.contains("3d04c0") && !narrow.target.contains("5f7e07"));
+            let core = fixture(n, 128, &narrow.target);
+            assert!(plan(n, &core, Offer::Core).unwrap().unchanged());
+        }
+        let wrong = fixture(n, 128, &FULL.replace("5f7e07", "5f5401"));
+        assert!(!plan(n, &wrong, Offer::Hd).unwrap().unchanged());
+    }
+}
+#[test]
 fn base_timing_and_empty_cta_tail() {
     let mut x = fixture(3, 256, STOCK);
     let i = 256 + x[258] as usize;

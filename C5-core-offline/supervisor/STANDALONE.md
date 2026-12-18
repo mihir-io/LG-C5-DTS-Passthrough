@@ -1,6 +1,6 @@
 # Standalone EDID management on the C5
 
-On firmware 33.31.69 the TV can identify the route, build a profile per HDMI input, publish a temporary change through LG's external input manager (EIM) and withdraw it without a command from the host. The active test covers an inactive input with a verified eARC receiver. Full unattended DTS playback still needs a way for the C5 to accept the incoming stream without a saved model change.
+On firmware 33.31.69, LG's own generator can supply the DTS core and DTS-HD descriptors for the measured eARC setup. The [native playback trial](src/device/standalone/native.rs) checks the actual EDID on each socket and accepts a matching profile without writing it again. This avoids manual per-input publication and service restarts. The earlier experiment with LG's external input manager (EIM) is still available separately.
 
 ## What runs on the TV
 
@@ -13,10 +13,21 @@ The [Rust observer](src/device/standalone.rs) reads LG's foreground, digital sou
 | `--c5-edid-replay` | Offline calculations only. Reads a bounded JSON array of captures with a socket number, hex data and an HD choice. It performs no hardware operations. |
 | `--c5-edid-audit` | Checks the measured setup and exercises a separate recovery process with no EDID writes. |
 | `--c5-edid-exercise` | Lab-only publication trial. Requires the original measured C5, stock model and firmware, foreground HDMI 1 with PCM, eARC on HDMI 2, measured secondary input on HDMI 3, known profiles and absent test driver. Can cause HDMI renegotiation on the secondary input. |
+| `--c5-native-check` | Guarded profile and restoration rehearsal on the measured eARC setup. Changes the flash-backed model setting temporarily and selects HDMI 3 once. No audio driver. |
+| `--c5-native-run` | Guarded eARC trial with the resident driver. The 64-second window covers multiple source selections and formats. The TV owns the driver, sampling, expiry and rollback. No commands or heartbeats from the laptop. |
 
 The observer accepts two matching observations at least 620 ms apart. A read failure, reversed clock, major sample gap or change of receiver, source, profile, service or output invalidates the previous evidence. Failed reads back off up to 30 seconds. Stable observation polls at five seconds plus read time. This is a diagnostic interval. It cannot prevent a player reading an intermediate EDID. It does not enforce a deadline on a player waking from standby.
 
-The observer can examine all four sockets. Only the [bounded experiment](src/device/standalone/exercise.rs) is allowed to write in this new path. Its independent guard captures the original profile and recognizes the two exact predicted results. It handles controller loss, timeouts and normal release locally. A different profile, replacement receiver or restarted LG service can make restoration unsafe. The guard then refuses the write. A power failure or hung OS is outside this test.
+The observer can examine all four sockets. Only the [EIM experiment](src/device/standalone/exercise.rs) directly publishes profiles in these standalone modes. Its independent guard captures the original profile and recognizes the two exact predicted results. It handles controller loss, timeouts and normal release locally. A different profile, replacement receiver or restarted LG service can make restoration unsafe. The guard then refuses the write. A power failure or hung OS is outside this test.
+
+### How native generation works
+
+1. Check stock PCM, software, audio settings, receiver capabilities and the measured input topology. Arm the configuration guard before asking LG to change `tv.model.edidType` to `TrueHD+dts`. Read back both the value and the database digest. If HDMI 1 still has the original profile, allow one guarded eARC off/on refresh while the driver is absent.
+2. Read all four input EDIDs. An inactive socket can still carry the old profile when LG has already prepared the right template. Mark it `awaiting_selection` only if the dynamic template, original or target audio record and speaker data agree. Wait for the real change on selection. A proposed template alone provides no evidence of advertised support.
+3. During playback, match the active HDMI socket, decoder, audio clock, driver instance, unmuted passthrough output and a fresh LG output callback. A separate fast sampler and the driver watchdog stay on the TV. The active trial requires confirmed HD-capable eARC throughout. The workstation selects inputs and drives the source like a user operating a remote. It collects logs without directing the supervisor.
+4. When the session ends, remove the driver, restore the model, refresh stale LG profiles if needed and check stock PCM and the full saved snapshot. A mere readback of `TrueHD` can miss stale advertisements. In a permanent design, the setting could stay enabled while the driver is healthy. Retain a disable and failure path for withdrawing unsupported formats.
+
+The lab's entry and cleanup checks are tied to measured hardware. The observer and codec checks use socket numbers and the discovered return port. Unit tests cover late source detection across all four ports. HDMI 4 has no live source in these trials. An installed service would need general startup and restoration logic for other topologies.
 
 ## Deriving a profile
 
@@ -38,17 +49,40 @@ The saved HDMI library matched the live C5. In the offline emulator the two rele
 * The built-in stock audio entry uses 13 bytes in a read-only section, with 16 bytes until the next entry. A core-only replacement fits in that span. LG's 19-byte HD version would overlap the next entry. Substituting the 16-byte core entry in the emulator changed only four of 16 cases. Dynamic inputs and the other model's entry were unaffected.
 * The dynamic audio list is copied from the supplied per-input data. A direct edit to its working copy disappeared on the next stock generation. Supplying the desired block before generation survived the copy. The saved library reproduced 32 route-conditioned generations across two model choices and two source inputs, including switches back to stock. The test supplied the route externally and restored all 32 built-in entries.
 
-A route-specific change before publication is worth investigating because it could prevent even a brief HD offer on ARC or Optical. It needs a reliable output decision at both generation paths. A shared constant cannot express those rules. The live trial used EIM and did not edit a running LG process.
+A route-specific change before publication could prevent even a brief HD offer on ARC or Optical. It needs a reliable output decision at both generation paths. A shared constant cannot express those rules. If core extraction from HD becomes reliable and LG's advertising is appropriate for the receiver, re-evaluate the need for a separate EDID editor. The output path would still have to select extraction or native passthrough.
 
 ## Playback prerequisite
 
-The [configuration service and mount investigation](CONFIGURATION.md) covers the factory cache, failed saves and the limits of a RAM-backed overlay. The C5 tests used only disposable files in a private mount namespace.
+The [configuration service and mount investigation](CONFIGURATION.md) covers the factory cache, failed saves and the limits of a RAM-backed overlay. Its mount experiments used disposable files in a private mount namespace.
 
-A prior per-input test delivered both formats to the C5 while its decoder remained stopped on the stock `TrueHD` model. The factory setting that enabled admission in the earlier lab sessions writes flash. In the saved configuration service the `setConfigs` rebuild merges volatile data and then factory data. The existing factory entry for `tv.model.edidType` is a likely reason the earlier volatile request left the effective model at `TrueHD`. That diagnosis is consistent with the readbacks. This experiment made no model request that changes a value.
+A prior per-input test delivered both formats to the C5 while its decoder remained stopped on the stock `TrueHD` model. In the saved configuration service the `setConfigs` rebuild merges volatile data and then factory data. The existing factory entry for `tv.model.edidType` is a likely reason the earlier volatile request left the effective model at `TrueHD`. The native trial uses the factory setting under a separate guard. The [boot tests](BOOT_RECOVERY.md) describe what happens if power is lost after the setting has been saved.
 
-Keep the independent recovery process while investigating admission. Before enabling unattended playback, verify that a RAM-only method can start the decoder, that each relevant service sees the same capabilities before a source reads them, and that the original state returns after disconnection or a failed operation.
+The test executable and driver are temporary. The model setting can survive power loss. An eventual installation needs an independent failure and disable path, especially if a source reads the advertised capabilities before the driver is ready.
 
-## C5 results
+## Native eARC results
+
+The builder passed 63 Rust unit tests and Clippy with warnings treated as errors. The ARM build on the TV matched 2,249 decisions in 19 recordings, stopped at the expected point in 34 fault cases and reproduced eight captured EDID calculations. The ARC and Optical policy remains core-only. This live experiment used eARC.
+
+Changing the model alone left the current audio blocks unchanged. One guarded eARC refresh gave HDMI 1 the expected profile (`dbae8a2490cc`). HDMI 3 retained its stock profile (`2f3ae2a131c7`) until selected. LG then produced `c150d2a9f378` and the source independently read that same EDID on both visits. There were zero direct EDID publications. No HDMI service restart was requested.
+
+The workstation ran two silent streams on HDMI 3 with a return to blanked video and PCM on HDMI 1 between them. The same driver instance accepted both streams. Each row counts only the samples with the expected input codec and rate, unmuted passthrough and eARC active.
+
+| Source | Carrier | Matching samples | Span from first to last | Fresh LG output callback |
+| --- | --- | ---: | ---: | --- |
+| DTS core | 48 kHz | 16 | 5.45 s | Yes |
+| DTS-HD MA | 192 kHz | 17 | 5.82 s | Yes |
+
+The underflow counter was constant across the matching samples for each stream. The TV recognizes the HD transport. The MA designation comes from the source sample. These measurements do not establish bit identity or a receiver listening result.
+
+The C5 ended the session locally after 64.26 seconds, with 2,324 fast counter samples, 129 observations and 43 log checkpoints. Standard input was closed throughout. SSH remained open for telemetry. The driver unloaded, the original configuration hashes, four EDIDs, service identities and sound settings matched, and PCM returned on HDMI 1. Fedora independently observed its stock EDID. No boot service or badge overlay was used.
+
+### Failure cases and test instrumentation
+
+* An early build read the clock twice when starting its retry deadline. An HDMI switch caused an inconsistent observation and an unsigned subtraction overflow. The driver unloaded and the saved model was restored. The HDMI profiles remained stale until a separate guarded eARC refresh and input selection. The fixed retry uses one time sample. A surviving guard can now start its child from its own executable image after the temporary pathname goes away. Five dry watchdog cases passed on the C5 with cleanup during the exercise. The corrected live run discarded two inconsistent observations during input changes.
+* The kernel log can roll past the preceding audio event between input changes. An earlier trial stopped when it could no longer verify coverage. The corrected lab observer checks overlapping intervals, never advances past an unverified event and still fails on a true gap. This check supplies independent test evidence. A permanent implementation should use the driver's live state for normal operation and keep log analysis diagnostic.
+* LG's display driver logged vblank timeouts during some input switches, including with the audio module absent. The warning flag stayed set for the rest of this boot. The first eARC negotiation populated LG's previously empty ARC fallback label with `AC3`. Neither change altered the active eARC capabilities or saved sound settings.
+
+## Earlier publication experiment
 
 All 48 supervisor unit tests passed on the Linux builder. Running the compiled ARM binary on the TV reproduced all 2,249 decisions in 19 recordings and rejected all 34 negative cases. Replay of eight complete stock EDIDs covered every socket under direct ARC and eARC. Both measured source inputs reproduced the four previously verified target digests. Calculations for disconnected and return sockets were offline only.
 

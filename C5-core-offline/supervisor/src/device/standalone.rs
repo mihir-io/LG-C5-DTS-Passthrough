@@ -3,8 +3,10 @@
 //! publication on a non-foreground input.
 use super::*;
 mod exercise;
+mod native;
 use edid::{Edit, Offer};
 pub(super) use exercise::{exercise, release_guard};
+pub(super) use native::{listen, prepare, rehearsal};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -155,11 +157,16 @@ impl Inputs<'_> {
             "unsupported_sink"
         } else {
             let edit = edid::plan(number, data, if o.hd { Offer::Hd } else { Offer::Core })?;
+            // The input's checksum-verified EDID is authoritative. A
+            // disabled or stale cache entry cannot justify pulsing HPD.
+            if edit.unchanged() {
+                port.role = "already_published";
+                port.edit = Some(edit);
+                return Ok(port);
+            }
             let r = row(&self.controls["data"], "inputPort", number)?;
             check(r["inputType"] == "hdmi", "control input")?;
-            let role = if edit.before == edit.after {
-                "already_published"
-            } else if o.route == Route::Optical {
+            let role = if o.route == Route::Optical {
                 check(
                     r["ctrlType"] == 1
                         && r["sads"] == ""
@@ -173,6 +180,18 @@ impl Inputs<'_> {
                 "builtin_core_candidate"
             } else {
                 let t = row(&self.info["edidInfo"], "port", number)?;
+                if o.hd
+                    && r["ctrlType"] == 2
+                    && t["dynamicEdid"] == true
+                    && r["sadb"] == edit.speaker
+                    && t["SADB"] == edit.speaker
+                    && t["SADs"] == edit.target
+                    && (r["sads"] == edit.original || r["sads"] == edit.target)
+                {
+                    port.role = "awaiting_selection";
+                    port.edit = Some(edit);
+                    return Ok(port);
+                }
                 check(
                     r["ctrlType"] == 2
                         && t["dynamicEdid"] == true
@@ -289,12 +308,21 @@ fn observe() -> Result<View> {
 // There is no overall deadline for source discovery. Require two matching
 // fresh samples before acknowledging a new source, route or receiver.
 // Losing even one observation invalidates all pending stability evidence.
-#[derive(Default)]
 struct Tracker<T> {
     previous: Option<(T, u64, u64)>,
     stable: bool,
     epoch: u64,
     failures: u32,
+}
+impl<T> Default for Tracker<T> {
+    fn default() -> Self {
+        Self {
+            previous: None,
+            stable: false,
+            epoch: 0,
+            failures: 0,
+        }
+    }
 }
 impl<T: Eq + Clone> Tracker<T> {
     fn see(&mut self, at: u64, v: T) -> bool {
@@ -320,12 +348,7 @@ impl<T: Eq + Clone> Tracker<T> {
 }
 pub(super) fn watch(survey: bool) -> Result<()> {
     system()?;
-    let mut tracker = Tracker {
-        previous: None,
-        stable: false,
-        epoch: 0,
-        failures: 0,
-    };
+    let mut tracker = Tracker::default();
     let mut count = 0u64;
     let mut last = None;
     loop {

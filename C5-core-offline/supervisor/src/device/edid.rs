@@ -137,6 +137,22 @@ pub(super) struct Edit {
     pub after: String,
     pub speaker: String,
 }
+impl Edit {
+    pub fn unchanged(&self) -> bool {
+        self.original == self.target && self.before == self.after
+    }
+}
+
+// LG can put the same descriptors in a different order after a handshake.
+// Compare complete SADs, including their rate and channel constraints. A
+// core-only output must never accept a second, HD descriptor.
+fn matches_offer(items: &[[u8; 3]], offer: Offer) -> bool {
+    let sad = |code| items.iter().find(|s| s[0] >> 3 == code).copied();
+    match offer {
+        Offer::Hd => sad(7) == Some([0x3d, 0x1e, 0xc0]) && sad(11) == Some([0x5f, 0x7e, 7]),
+        Offer::Core => sad(7) == Some([0x3d, 4, 0xc0]) && sad(11).is_none(),
+    }
+}
 pub(super) fn hex(data: &[u8]) -> String {
     use std::fmt::Write;
     data.iter()
@@ -150,6 +166,17 @@ pub(super) fn plan(port: usize, data: &[u8], offer: Offer) -> Result<Edit> {
     let l = parse(data, port)?;
     let original = &data[l.extension + l.start..l.extension + l.end];
     let entries = descriptors(original)?;
+    if matches_offer(entries, offer) {
+        let before = sha(data);
+        let original = hex(original);
+        return Ok(Edit {
+            target: original.clone(),
+            original,
+            after: before.clone(),
+            before,
+            speaker: l.speaker,
+        });
+    }
     let mut target = vec![0];
     let add = |v: &mut Vec<u8>| {
         v.extend_from_slice(if offer == Offer::Core {

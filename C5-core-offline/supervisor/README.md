@@ -2,9 +2,9 @@
 
 One Rust executable handles observations, audio decisions, driver control and recovery on the test C5. One [resident C driver](../resident/README.md) handles ARC, eARC and Optical. The crate forbids unsafe Rust in its own sources. That check covers neither dependencies nor the kernel or driver.
 
-The [standalone observer and EDID trial](STANDALONE.md) run on the TV without workstation commands after launch. They leave the saved model setting alone. The observer is read-only and the publication trial is limited to a measured inactive input. Nothing starts at boot.
+The [standalone modes](STANDALONE.md) include read-only observation, an isolated EDID publication experiment and a bounded eARC playback trial. The playback trial lets LG generate the profiles and makes its decisions on the TV with standard input closed. It runs from RAM. Nothing starts at boot.
 
-The separate DTS playback experiments still use a workstation to coordinate the external sources and temporarily change a flash-backed LG model setting. Independent guards can restore it after an ordinary failure. Loss of power or a kernel hang can prevent recovery.
+The workstation still operates the external sources and simulates remote input selections in the lab. The playback trial temporarily changes a **flash-backed** LG model setting and may cycle eARC to refresh LG's profiles. Independent guards restore the test state after normal expiry or an ordinary failure. Loss of power or a kernel hang can prevent recovery.
 
 ## Build and check
 
