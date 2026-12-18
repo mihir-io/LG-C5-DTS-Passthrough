@@ -1,3 +1,5 @@
+mod model_views;
+
 use super::*;
 use serde_json::json;
 fn event(s: &mut Option<Session>, at: u64, op: &str, data: Decision) -> Result<Decision> {

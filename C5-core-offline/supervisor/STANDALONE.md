@@ -42,6 +42,8 @@ A route-specific change before publication is worth investigating because it cou
 
 ## Playback prerequisite
 
+The [configuration service and mount investigation](CONFIGURATION.md) covers the factory cache, failed saves and the limits of a RAM-backed overlay. The C5 tests used only disposable files in a private mount namespace.
+
 A prior per-input test delivered both formats to the C5 while its decoder remained stopped on the stock `TrueHD` model. The factory setting that enabled admission in the earlier lab sessions writes flash. In the saved configuration service the `setConfigs` rebuild merges volatile data and then factory data. The existing factory entry for `tv.model.edidType` is a likely reason the earlier volatile request left the effective model at `TrueHD`. That diagnosis is consistent with the readbacks. This experiment made no model request that changes a value.
 
 Keep the independent recovery process while investigating admission. Before enabling unattended playback, verify that a RAM-only method can start the decoder, that each relevant service sees the same capabilities before a source reads them, and that the original state returns after disconnection or a failed operation.
