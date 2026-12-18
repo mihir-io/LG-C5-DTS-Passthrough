@@ -1,0 +1,304 @@
+//! Only constant LG operations are exposed. No generic commands come from stdin.
+use super::*;
+use sha2::{Digest, Sha256};
+use std::io::{Read, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+pub(super) fn sha(b: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(b))
+}
+pub(super) fn raw(path: &str, max: u64) -> Result<Vec<u8>> {
+    let mut v = Vec::new();
+    std::fs::File::open(path)
+        .map_err(|_| "device file unavailable")?
+        .take(max + 1)
+        .read_to_end(&mut v)
+        .map_err(|_| "device read")?;
+    check(
+        !v.is_empty() && v.len() as u64 <= max,
+        "invalid device read length",
+    )?;
+    Ok(v)
+}
+pub(super) fn text(path: &str) -> Result<String> {
+    String::from_utf8(raw(path, 131072)?).map_err(|_| "non-UTF8 status")
+}
+pub(super) fn number(path: &str) -> Result<u64> {
+    text(path)?
+        .trim()
+        .parse::<u32>()
+        .map(u64::from)
+        .map_err(|_| "bad number")
+}
+pub(super) fn system() -> Result<()> {
+    check(
+        text("/proc/sys/kernel/osrelease")?.trim() == "5.4.268-329.ptl4tv.5"
+            && number("/sys/module/aud/parameters/audio_imc_sync_timeout")? == 5,
+        "wrong C5 software",
+    )?;
+    let build = decode("516afa55cb3c61ad6c075d288439df6573ad267e")?;
+    check(
+        raw("/sys/kernel/notes", 131072)?
+            .windows(build.len())
+            .any(|v| v == build),
+        "different kernel build",
+    )?;
+    let m = text("/proc/mounts")?;
+    let mut mounts = m
+        .lines()
+        .map(|row| row.split_whitespace().collect::<Vec<_>>())
+        .filter(|v| v.get(1) == Some(&"/tmp"));
+    let tmp = mounts.next().ok_or("missing tmpfs")?;
+    check(
+        tmp.get(2) == Some(&"tmpfs")
+            && tmp
+                .get(3)
+                .is_some_and(|s| !s.split(',').any(|f| f == "noexec"))
+            && mounts.next().is_none()
+            && Path::new("/tmp").canonicalize().ok().as_deref() == Some(Path::new("/tmp")),
+        "unexpected temp storage",
+    )
+}
+pub(super) fn decode(s: &str) -> Result<Vec<u8>> {
+    check(s.is_ascii() && s.len().is_multiple_of(2), "hex length")?;
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).map_err(|_| "hex digit"))
+        .collect()
+}
+pub(super) fn command(cmd: &str, args: &[&str], timeout: u64) -> Result<String> {
+    let p = Command::new("/usr/bin/timeout")
+        .arg(timeout.to_string())
+        .arg(cmd)
+        .args(args)
+        .env_clear()
+        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+        .env("LANG", "C")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|_| "LG command unavailable")?;
+    check(
+        p.status.success() && p.stdout.len() <= 4_194_304,
+        "LG command failed",
+    )?;
+    Ok(String::from_utf8_lossy(&p.stdout).trim().to_owned())
+}
+pub(super) fn report(j: &Value) -> Result<()> {
+    writeln!(std::io::stdout().lock(), "{j}").map_err(|_| "report pipe closed")
+}
+pub(super) fn luna(op: &str, params: Value) -> Result<Value> {
+    let endpoint = match op {
+        "state" => "service.arccontroller/getARCState",
+        "info" => "service.arccontroller/getARCEDIDInfo",
+        "controls" => "service.extinputs.hdmi/getProperties",
+        "model" => "service.config/getConfigs",
+        "front" => "applicationManager/getForegroundAppInfo",
+        "menu" => "settingsservice/getSystemSettings",
+        "publish" => "service.eim/updateEdid",
+        "model_set" => "service.config/setConfigs",
+        "input" => "applicationManager/launch",
+        "setting" => "settingsservice/setSystemSettings",
+        _ => return Err("unsupported LG operation"),
+    };
+    let args = params.to_string();
+    check(
+        args.is_ascii() && !args.contains('\'') && args.len() <= 512,
+        "bad LG arguments",
+    )?;
+    // LG's Luna client needs a tty on this firmware. Neither path nor command
+    // line can be supplied through the wire protocol.
+    let call = format!("/usr/bin/luna-send -w 1600 -n 1 luna://com.webos.{endpoint} '{args}'");
+    let out = command(
+        "/usr/bin/script",
+        &["-q", "-e", "-c", &call, "/dev/null"],
+        3,
+    )?;
+    let v: Value = serde_json::from_str(&out).map_err(|_| "missing LG reply")?;
+    check(v["returnValue"] == true, "LG operation declined")?;
+    Ok(v)
+}
+pub(super) fn services() -> Result<Value> {
+    let mut ret = json!({});
+    for name in [
+        "arccontroller.service",
+        "extinput-integration.service",
+        "eim.service",
+    ] {
+        let r = command(
+            "/bin/systemctl",
+            &[
+                "show",
+                "-p",
+                "MainPID",
+                "-p",
+                "ActiveEnterTimestampMonotonic",
+                name,
+            ],
+            3,
+        )?;
+        for field in ["MainPID=", "ActiveEnterTimestampMonotonic="] {
+            check(
+                r.lines().any(|l| {
+                    l.strip_prefix(field)
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .is_some_and(|n| n > 0)
+                }),
+                "inactive LG service",
+            )?;
+        }
+        ret[name] = json!(r);
+    }
+    Ok(ret)
+}
+pub(super) fn database() -> Result<[String; 2]> {
+    Ok([
+        sha(&raw("/var/preferences/configd_db.json", 1999999)?),
+        sha(&raw("/var/preferences/configd_factory_db.json", 1999999)?),
+    ])
+}
+pub(super) fn cache() -> Result<String> {
+    let path = "/var/lib/eim/edid_other_menu_cache";
+    if Path::new(path).try_exists().map_err(|_| "cache access")? {
+        Ok(sha(&raw(path, 500000)?))
+    } else {
+        Ok(String::new())
+    }
+}
+pub(super) fn absent() -> Result<bool> {
+    for name in [
+        "/sys/module/earc_route",
+        "/sys/module/dts_gate",
+        "/sys/module/dts_core_route",
+        "/sys/module/gh_dts_native",
+        "/dev/earc_route",
+        "/var/lib/lg-dts-core/enabled",
+    ] {
+        if Path::new(name).try_exists().map_err(|_| "driver check")? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+pub(super) fn owner() -> Result<u64> {
+    use std::os::unix::fs::MetadataExt;
+    match std::fs::metadata("/sys/module/earc_route") {
+        Ok(s) if s.is_dir() => Ok(s.ino()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+        _ => Err("driver identity unavailable"),
+    }
+}
+pub(super) fn edid_bytes(s: &str) -> Result<Vec<u8>> {
+    let mut v = Vec::new();
+    for row in s
+        .lines()
+        .filter(|line| line.starts_with("[0x") && line.contains("] | [0x"))
+    {
+        let cells = row
+            .split("[0x")
+            .skip(1)
+            .map(|item| {
+                let x = item.split_once(']').ok_or("EDID column")?.0;
+                check(x.len() == 2, "EDID cell")?;
+                u8::from_str_radix(x, 16).map_err(|_| "EDID hex")
+            })
+            .collect::<Result<Vec<_>>>()?;
+        check(
+            cells.len() == 17 && cells[0] as usize == v.len() / 16,
+            "EDID row order",
+        )?;
+        v.extend_from_slice(&cells[1..]);
+    }
+    check(
+        v.len() >= 256 && v.starts_with(&[0, 255, 255, 255, 255, 255, 255, 0]),
+        "EDID header",
+    )?;
+    let len = (1 + usize::from(v[126])) * 128;
+    check(matches!(len, 256 | 512) && len <= v.len(), "EDID size")?;
+    v.truncate(len);
+    check(
+        v.as_chunks::<128>()
+            .0
+            .iter()
+            .all(|block| block.iter().fold(0u8, |a, b| a.wrapping_add(*b)) == 0),
+        "EDID checksum",
+    )?;
+    Ok(v)
+}
+pub(super) fn edid(port: usize) -> Result<String> {
+    check((1..=4).contains(&port), "HDMI port")?;
+    let s = text(&format!("/proc/lg/hdmi20/port{}/edid", 4 - port))?;
+    Ok(sha(&edid_bytes(&s)?))
+}
+pub(super) fn ports() -> Result<[String; 4]> {
+    Ok([edid(1)?, edid(2)?, edid(3)?, edid(4)?])
+}
+pub(super) fn cable(p: u8) -> Result<u8> {
+    let s = text(&format!("/proc/lgtv-driver/hdmi_status/hdmi.p{p}"))?;
+    match (
+        s.lines().any(|r| r == "link_hdmi_5v:1"),
+        s.lines().any(|r| r == "link_hdmi_5v:0"),
+    ) {
+        (true, false) => Ok(1),
+        (false, true) => Ok(0),
+        _ => Err("ambiguous cable level"),
+    }
+}
+pub(super) fn pins() -> Result<[u8; 2]> {
+    Ok([cable(1)?, cable(2)?])
+}
+pub(super) fn foreground() -> Result<String> {
+    let v = luna("front", json!({}))?;
+    Ok(match v["appId"].as_str().ok_or("foreground")? {
+        "com.webos.app.hdmi1" => "1",
+        "com.webos.app.hdmi2" => "2",
+        "com.webos.app.hdmi3" => "3",
+        "com.webos.app.hdmi4" => "4",
+        "com.webos.app.home" => "home",
+        "" => "transition",
+        _ => "other",
+    }
+    .to_owned())
+}
+pub(super) fn model() -> Result<String> {
+    luna("model", json!({"configNames":["tv.model.edidType"]}))?["configs"]["tv.model.edidType"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or("model")
+}
+pub(super) fn controls() -> Result<Value> {
+    let mut obj = luna("controls", json!({"property":"edidInfo"}))?;
+    for k in ["data", "deviceInfo"] {
+        let list = obj[k].as_array_mut().ok_or("missing EDID rows")?;
+        list.sort_by_key(|r| std::cmp::Reverse(r["inputPort"].as_u64()));
+    }
+    Ok(json!({"data":obj["data"],"deviceInfo":obj["deviceInfo"]}))
+}
+pub(super) fn menu() -> Result<[String; 5]> {
+    let v = luna(
+        "menu",
+        json!({"category":"sound","keys":["soundOutput","soundOutputDigital","eArcSupport","inputAudioFormatHDMI1","inputAudioFormatHDMI3"]}),
+    )?;
+    let s = &v["settings"];
+    Ok([
+        field(s, "soundOutput")?,
+        field(s, "soundOutputDigital")?,
+        field(s, "eArcSupport")?,
+        field(s, "inputAudioFormatHDMI3")?,
+        field(s, "inputAudioFormatHDMI1")?,
+    ])
+}
+fn field(v: &Value, k: &str) -> Result<String> {
+    v[k].as_str().map(str::to_owned).ok_or("missing setting")
+}
+pub(super) fn display() -> Result<[String; 2]> {
+    let v = luna(
+        "menu",
+        json!({"category":"other","dimension":{"gameInput":"hdmi3"},"keys":["gameOptimization","uhdDeepColor"]}),
+    )?;
+    check(v["dimension"]["gameInput"] == "hdmi3", "display dimension")?;
+    Ok([
+        field(&v["settings"], "gameOptimization")?,
+        field(&v["settings"], "uhdDeepColor")?,
+    ])
+}

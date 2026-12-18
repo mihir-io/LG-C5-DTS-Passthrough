@@ -5,11 +5,11 @@ use serde::Deserialize;
 use serde_json::json;
 use std::collections::VecDeque;
 
-const STOCK: [&str; 2] = [
+pub(crate) const STOCK: [&str; 2] = [
     "86eaa8263aef83d3fe5c89c61f3491374dc2349ee189faef203557a89a0a3f48",
     "6ee42d1d99835954ce5caea4fd71a56a9ba0fc237748a81a0f3ad3bbfc18330a",
 ];
-const WIDE: [&str; 4] = [
+pub(crate) const WIDE: [&str; 4] = [
     "19cdff3150434c0a88469b2e739b73175098bf6615090186111016763fd7cb69",
     "788a59046cfef3a4e5167b94473161871910b5df267d0c6798e22a8f982e09c7",
     "5a2063cfa0108c11a77bef3b30b491a9dc74998e904e8e79427e4c32ba13f24f",

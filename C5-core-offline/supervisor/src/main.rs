@@ -3,6 +3,7 @@
 //! this process. EOF, timeout, malformed observations and stop are terminal.
 #![forbid(unsafe_code)]
 mod arc;
+mod device;
 mod earc;
 mod output;
 mod repair;
@@ -320,6 +321,7 @@ fn main() -> io::Result<()> {
     match std::env::args().nth(1).as_deref() {
         Some("--live") => run(true),
         Some("--replay") => run(false),
+        Some(mode) if mode.starts_with("--c5-") => device::run(mode).map_err(io::Error::other),
         _ => Err(io::ErrorKind::InvalidInput.into()),
     }
 }

@@ -8,7 +8,7 @@ TARGET="armv7-unknown-linux-musleabihf"
 HOST=os.environ.get("C5_BUILDER","builder@192.0.2.202")
 DIR="c5-audio/supervisor-r1"
 ARM=OUT/"c5-supervisor"
-FILES=("Cargo.toml","src/main.rs","src/arc.rs","src/earc.rs","src/output.rs","src/repair.rs","src/tests.rs")
+FILES=("Cargo.toml",*(p.relative_to(SRC).as_posix() for p in sorted((SRC/"src").rglob("*.rs"))))
 
 def remote(cmd, data=b"",timeout=190):
     return subprocess.run(["ssh","-T","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes",

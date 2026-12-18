@@ -1,0 +1,246 @@
+//! Device access is restricted to this TV, the two measured HDMI arrangements,
+//! and one temporary session. Host-side replay is independent of these modes.
+mod audio;
+mod io;
+use super::{check, Result};
+use audio::{counters, stable_pcm, Frame};
+use io::*;
+use serde_json::{json, Value};
+use std::time::Duration;
+
+const DB: &str = "e74060b8a3622884fda17a248fb1550e1361a79892206e012ca888ad0f66dcb5";
+const FACTORY: &str = "d19a02a3319df62b7fe03b0bb51ee85d140a70b9cc9de2e20e30b863d31012de";
+const STOCK3: &str = "2f3ae2a131c72dcc0f1417739d21b098e60119a0581c94ee9cdc20258cdad5f6";
+const STOCK1: &str = "29809a6e4e6cc133d5440ee486b4fb1a656d4e5e46347e25dd36581d353bdb1a";
+const STOCK4: &str = "d0d56b65bc6db99cb9c76678fefe5d12e0b889c65f513e8850ecb0d4ff721405";
+const ORDINARY: [&str; 5] = [
+    "external_arc",
+    "passThrough",
+    "on",
+    "bitstream",
+    "bitstream",
+];
+fn now() -> u64 {
+    let t = rustix::time::clock_gettime(rustix::time::ClockId::Boottime);
+    t.tv_sec as u64 * 1_000_000 + t.tv_nsec as u64 / 1000
+}
+fn sleep(ms: u64) {
+    std::thread::sleep(Duration::from_millis(ms))
+}
+#[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Debug)]
+struct Snapshot {
+    enhanced: bool,
+    front: String,
+    menu: [String; 5],
+    display: [String; 2],
+    pins: [u8; 2],
+    model: String,
+    db: [String; 2],
+    ports: [String; 4],
+    services: Value,
+    cache: String,
+    controls: Value,
+    receiver: Value,
+    owner: u64,
+    absent: bool,
+    taint: u64,
+}
+fn receiver() -> Result<(bool, Value)> {
+    let s = luna("state", json!({}))?;
+    let a = luna("info", json!({}))?;
+    let enhanced = match s["arcActivation"].as_str() {
+        Some("ARC") => false,
+        Some("eARC") => true,
+        _ => return Err("receiver unavailable"),
+    };
+    check(
+        s["audioDeviceType"] == "arc" && a["arcHDMIPort"] == 2 && a["eARC"] == true,
+        "unexpected HDMI sink",
+    )?;
+    let mut caps: Vec<_> = s["advancedEarcCapability"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r["hexSAD"].as_str())
+        .collect();
+    caps.sort_unstable();
+    if enhanced {
+        check(
+            caps == [
+                "097f07", "0f7f07", "150750", "3e1fc0", "4d0200", "570600", "5f5401", "5f5401",
+                "675400",
+            ] && a["earcSADB"] == "835f0000",
+            "OREI profile",
+        )?;
+    } else {
+        check(
+            s["arcProfile"] == "AC3"
+                && s["earcCapability"] == json!(["DD", "PCM"])
+                && a["earcSADB"] == "",
+            "Yamaha ARC profile",
+        )?;
+    }
+    let mut templates = Vec::new();
+    for p in 1..=4 {
+        let rows = a["edidInfo"].as_array().ok_or("receiver templates")?;
+        let r = rows
+            .iter()
+            .find(|v| v["port"] == p)
+            .ok_or("missing template")?;
+        check(
+            rows.len() == 4 && r["SADB"] == a["earcSADB"] && r["dynamicEdid"] == true,
+            "non-dynamic template",
+        )?;
+        templates.push(r["SADs"].as_str().ok_or("audio descriptors")?);
+    }
+    check(a["earcSADs"] == templates[0], "sink template")?;
+    Ok((
+        enhanced,
+        json!({"templates":templates,"caps":caps,"profile":s["arcProfile"],"activation":s["arcActivation"],"capabilities":s["earcCapability"]}),
+    ))
+}
+fn baseline_links(enhanced: bool) -> [&'static str; 4] {
+    if enhanced {
+        [
+            STOCK1,
+            "079c8d7d2c9052c897728e78355d111fb7d0ea079bf938bb161ab5d810cd4bbe",
+            STOCK3,
+            STOCK4,
+        ]
+    } else {
+        [
+            crate::arc::STOCK[0],
+            "e406c2e79ca9c8e9f346a6b97db5f5f1abaefdebf4ee118730a67abba6d7f4ca",
+            crate::arc::STOCK[1],
+            STOCK4,
+        ]
+    }
+}
+impl Snapshot {
+    fn read() -> Result<Self> {
+        let start = now();
+        let front = foreground()?;
+        let id = owner()?;
+        let (enhanced, receiver) = receiver()?;
+        let r = Self {
+            enhanced,
+            front,
+            menu: menu()?,
+            display: display()?,
+            pins: pins()?,
+            model: model()?,
+            db: database()?,
+            ports: ports()?,
+            services: services()?,
+            cache: cache()?,
+            controls: controls()?,
+            receiver,
+            owner: id,
+            absent: absent()?,
+            taint: number("/proc/sys/kernel/tainted")?,
+        };
+        check(
+            foreground()? == r.front && owner()? == id && now() - start < 4_000_000,
+            "snapshot changed or too slow",
+        )?;
+        Ok(r)
+    }
+    fn stock(&self) -> Result<()> {
+        check(
+            self.absent
+                && self.owner == 0
+                && self.front == "1"
+                && self.menu == ORDINARY
+                && self.pins == [1, 1],
+            "stock HDMI route",
+        )?;
+        check(
+            self.ports == baseline_links(self.enhanced)
+                && self.model == "TrueHD"
+                && self.db == [DB, FACTORY],
+            "stock profile",
+        )?;
+        check(self.display == ["on", "4k"], "HDMI 3 display settings")?;
+        let sad = if self.enhanced {
+            "2c0f7f07150750570600675400"
+        } else {
+            "26095707150750"
+        };
+        check(
+            self.receiver["templates"][0] == sad && self.receiver["templates"][2] == sad,
+            "stock receiver templates",
+        )?;
+        for port in [1, 3] {
+            let list = self.controls["data"].as_array().ok_or("EDID records")?;
+            check(
+                list.iter()
+                    .filter(|v| v["inputPort"] == port && v["ctrlType"] == 2 && v["sads"] == sad)
+                    .count()
+                    == 1,
+                "stale source record",
+            )?;
+        }
+        Ok(())
+    }
+}
+fn inspect() -> Result<()> {
+    system()?;
+    let s = Snapshot::read()?;
+    let f = Frame::read(1)?;
+    let route = f.route(
+        &s.front,
+        &s.menu,
+        s.pins,
+        if s.owner == 0 {
+            0
+        } else {
+            counters()?["hd_status_accepts"]
+        },
+    )?;
+    let stock = s
+        .stock()
+        .and_then(|_| stable_pcm(s.enhanced, 0).map(|_| ()))
+        .err();
+    report(&json!({"at":now(),"snapshot":s,"frame":f,"route":route,"stock_error":stock}))
+}
+pub(super) fn run(mode: &str) -> Result<()> {
+    match mode {
+        "--c5-inspect" => inspect(),
+        _ => Err("unknown C5 mode"),
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn edid_parser() {
+        let mut b = [0u8; 256];
+        b[1..7].fill(255);
+        b[126] = 1;
+        b[127] = 5;
+        let rows = b
+            .chunks(16)
+            .enumerate()
+            .map(|(i, r)| {
+                format!(
+                    "[0x{i:02x}] | {}\n",
+                    r.iter().map(|n| format!("[0x{n:02x}]")).collect::<String>()
+                )
+            })
+            .collect::<String>();
+        assert_eq!(edid_bytes(&rows).unwrap(), b);
+        assert!(edid_bytes(&rows.replacen("[0xff]", "[0xfe]", 1)).is_err());
+        assert!(edid_bytes(&rows.replacen("[0x00]", "[0x06]", 1)).is_err());
+        assert!(edid_bytes(&rows[..48]).is_err());
+    }
+    #[test]
+    fn clock_and_hash() {
+        let t = now();
+        sleep(2);
+        assert!(now() > t);
+        assert_eq!(
+            sha(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+}
