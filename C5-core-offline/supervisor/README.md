@@ -11,11 +11,13 @@ Run these commands in this directory on Linux with a recent Rust toolchain.
 ```sh
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
+cargo test --locked --all-targets
 cargo build --release --locked
 ```
 
 The TV build uses the `armv7-unknown-linux-musleabihf` target and an ARM cross linker. Compiling the supervisor does not produce the kernel module. Device experiments require a matching separately built module, the original measured profiles and an external test source. Private recordings and device credentials are excluded. See [validation](VALIDATION.md) for the tested combinations and limits.
+
+The [offline HDMI packet example](PACKETS.md) tests extraction of an embedded DTS core. It builds separately and is excluded from the supervisor executable. The live policy continues to require source-supplied core on Optical and regular ARC.
 
 ## Inputs and receiver roles
 

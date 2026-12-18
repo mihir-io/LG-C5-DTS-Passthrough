@@ -198,6 +198,10 @@ The saved DSP connection graphs put HDMI output 1 on the encoded bypass path and
 
 These are host-side replays and targeted firmware checks. They do not execute the DSP firmware or measure a signal on the receiver. No modified mixer command was sent to a live TV. Keep regular ARC and Optical limited to source-supplied DTS core. A future extraction test needs evidence of core-sized data and new DTS bursts after conversion, before enabling a physical output. The earlier matched sample provides a reference of 2,012 core bytes per 2,092-byte MA frame.
 
+### HDMI packet processing
+
+The [packet replay](PACKETS.md) compares LG’s saved DTS frame-size logic with a standalone Rust converter. It covers the two full generated clips, independent decoder vectors, and the difference between the parsed and passthrough paths. It does not change the live driver or the advertised formats.
+
 ## Limits
 
 These are short supervised experiments. The hybrid tests document earlier behavior. The native tests only cover the cases identified above. The full physical cable, Bluetooth and display-mode matrix has not been repeated with every Rust revision. The extended listening and soak test remains deferred. Recordings, workstation tools and private device inputs remain on the development machine.
