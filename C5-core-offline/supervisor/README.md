@@ -1,4 +1,4 @@
-# C5 ARC and eARC supervisor
+# C5 audio supervisor for ARC, eARC and Optical
 
 One Rust executable handles device observations, audio decisions, driver control and recovery on the test C5. The audio driver is [upstream C](../../upstream/README.md) for the HDMI return channel. A [separate optical test build](../optical/README.md) narrows its decisions to DTS core on the optical transmitter. The crate forbids unsafe Rust in its own sources. That check covers neither dependencies nor the kernel or driver.
 
@@ -43,7 +43,7 @@ In a standalone implementation, waiting for a source or receiver should have no 
 
 1. [Device inspection](src/device/mod.rs) checks the firmware, services, receiver, menu, database hashes, four HDMI EDIDs and stock PCM. After a receiver swap a separate stock check can refresh an inactive HDMI 3 profile by selecting the input and returning to HDMI 1. [Driver checks](src/device/driver.rs) compare the selected audio module and eight stock module digests against the tested build.
 2. [Guards](src/device/guard.rs) run as separate processes of the same binary. They own the temporary model, driver, test input selection and specific menu changes. They use message deadlines and hard time limits so a lost controller cannot renew a session indefinitely.
-3. [Live monitoring](src/device/live.rs) correlates audio counters, source format, decoder slot, underflow and clock checks. [Direct ARC](src/arc.rs) restricts inputs 1 and 3 to DTS core. [eARC](src/earc.rs) supports core and HD. [Output verification](src/output.rs) requires a fresh matching driver callback.
+3. [Live monitoring](src/device/live.rs) correlates audio counters, source format, decoder slot, underflow and clock checks. [Direct ARC](src/arc.rs) restricts inputs 1 and 3 to DTS core. [eARC](src/earc.rs) supports core and HD. [Output verification](src/output.rs) requires a fresh matching driver callback. The separate [Optical trial](src/device/optical.rs) checks for an isolated S/PDIF output, a matching numeric status followed by a fresh optical callback, and 16 seconds of stable DTS core passthrough. Its source is controlled because the current optical profile can also advertise DTS-HD.
 4. [Resident monitoring](src/device/resident.rs) tracks input, HDMI presence, display and sound changes. It suspends recovery on conflicting user actions. [EDID repair](src/repair.rs) checks the measured profile before allowing a targeted update.
 5. [Restoration](src/device/profile.rs) checks ownership before changing each input, verifies the original device records and checks PCM after driver removal. A delayed HDMI 3 record has a narrowly scoped refresh path.
 

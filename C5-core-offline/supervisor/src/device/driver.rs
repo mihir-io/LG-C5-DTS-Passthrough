@@ -1,4 +1,4 @@
-//! Rust compatibility checks for the fixed upstream audio module only.
+//! Separate pins for the original HDMI return and optical-only audio modules.
 //! Corresponding loader: josippapez/dts_restore_plus 4b960096, webos25/kmod.
 //! Nothing accepts an external module name, function, offset or mode number.
 use super::*;
@@ -7,6 +7,29 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 const DRIVER: &str = "earc_route-5.4.ko";
+#[cfg(test)]
+#[test]
+fn optical_image_is_scoped_to_the_optical_trial() {
+    assert_ne!(IMAGE, OPTICAL_IMAGE);
+    for mode in [
+        "--c5-optical-driver-guard",
+        "--c5-optical-dts",
+        "--c5-optical-audit",
+    ] {
+        assert_eq!(expected(mode), OPTICAL_IMAGE);
+    }
+    for mode in [
+        "--c5-optical-ac3",
+        "--c5-optical-pcm",
+        "--c5-arc-auto",
+        "--c5-driver-guard",
+        "--c5-trial",
+        "--c5-audit",
+        "--c5-pcm",
+    ] {
+        assert_eq!(expected(mode), IMAGE);
+    }
+}
 const IMAGE: &str = "63b4cca45ce12e704c24d754469bd2841dcc4cbec59432fe7d11c8e61677df55";
 const OPTICAL_IMAGE: &str = "53c46479d753f9d835a1fe3ca5971cf7b4414fe44845adc2da67d1edd344f033";
 fn expected(mode: &str) -> &'static str {

@@ -30,7 +30,7 @@ After each successful trial the driver was absent. The model setting, two config
 The Yamaha supplied non-UTF-8 bytes in its HDMI vendor data. The direct ARC preflight caught that before driver loading. The cable reader now looks for a single valid 5 V status field in the raw report. After changing receivers, HDMI 3 still had the previous receiver's EDID until it was selected. A guarded stock selection now handles that specific mismatch before the active trial.
 The same socket-to-driver mapping covers all four physical sockets. The active ARC test observes 5 V at each source after publication and uses LG's reported return channel. The guarded test writes only to measured source profiles. Earlier cable recordings showed no drop on the Onn during OREI reconnects. They cannot predict how an arbitrary device will respond.
 
-The final native build passed 23 unit tests and Clippy with warnings denied. The recorded decisions have SHA-256 `68d739b73e753669c2bcef9f93b8abc0805d579b2eeeb8a12948d47f12d5abca`. Another 445 decisions from three direct ARC recordings matched between Linux and emulated ARM. These are additional replays of the hybrid sessions below.
+The ARC/eARC migration build passed 23 unit tests and Clippy with warnings denied. The recorded decisions have SHA-256 `68d739b73e753669c2bcef9f93b8abc0805d579b2eeeb8a12948d47f12d5abca`. Another 445 decisions from three direct ARC recordings matched between Linux and emulated ARM. These are additional replays of the hybrid sessions below.
 
 ## Native direct ARC experiments
 
@@ -73,10 +73,41 @@ The [Rust checks](src/device/optical.rs) observe HDMI data and clocks, decoder o
 | NHK World on HDMI 1 | The listener confirmed normal sound on AV4. The automated control produced a fresh OPTIC PCM callback, held a live carrier for four seconds and returned to eARC. |
 | Silent 5.1 AC-3 on HDMI 3 | The C5 reported six source channels, a fresh OPTIC AC-3 callback and Pass-Through with mixing off. The optical underflow counter stayed fixed during the eight-second observation. |
 | Muted DTS core with the HDMI return driver | Fedora confirmed a 48 kHz non-PCM stream. The C5 input and decoder were active for 21 sampled readings, but the decoder stayed muted. There were 41 output calls, zero matches and no optical DTS event. |
+| Muted DTS core with the optical driver | The TV accepted event 5 for the active decoder and output 2. Three runs sustained optical Pass-Through for 6.125 s, 15.042 s and 15.035 s. The underflow count rose during startup and held at 40, 41 and 40 respectively during the steady intervals. The observer confirmed that the Yamaha held DTS on AV4 during the third run. |
+| Audible DTS core sync test on HDMI 3 | The listener heard all eight cues clearly and in sync with their flashes on AV4. The C5 held DTS core for 16.065 s. The underflow counter stayed at 41 throughout the steady interval. This checks subjective sync on the tested channel. It does not measure absolute latency or verify the full speaker layout. |
 
 The initial DTS probe stopped on an unresolved HDMI label before the decoder started. The monitor now tolerates a short interval for the idle decoder to acquire a format. A label with no clock or a muted decoder never qualifies as output. The follow-up captured the blocked route.
 
 In offline replay, the C5's optical mixer selected the 0x02 mask. The firmware identifies the optical transmitter as output 2. In both decoder slots the original policy left the compressed path disconnected. Applying the [test policy](../optical/README.md) connected the renderer and mixer and accepted a simulated output event 5. The stock and modified C builds use the same imports and module ABI. The local rebuild of the unmodified driver matched all sections of the reference module except the .comment section containing the compiler version string.
+
+### Live optical driver checks
+
+The first attempt with the optical driver stopped before playback because Fedora had yet to finish reading the HDMI profile. The workstation now retries that read within the original source deadline. All three successful silent trials saw the expected profile on the first read.
+
+The 15-second trials required a clocked 48 kHz DTS input, one active unmuted decoder, the optical transmitter in Pass-Through, ARC closed and muted, and eARC off. The C5 accepted one matching event per trial. In the first 15-second run the OPTIC callback followed 20 microseconds later. The firmware prints `???` for the codec in that callback. The supervisor requires the corresponding numeric status, matching decoder and output, and a fresh callback. A bare `???` or the HDMI input label alone cannot pass.
+
+The optical mixer field remained 1 during DTS and read 0 during AC-3. The optical status also retained the requested PCM type during DTS. These readings make independent confirmation at the receiver useful. The lab has no return telemetry from the optical cable.
+
+The first three sync trials stopped before the tones. LG had already counted a decoder start while the input was idle. Two more starts during acquisition exceeded the original limit of two for the entire session. Neither preparing the file earlier nor shortening the initial unframed silence eliminated this sequence.
+
+The supervisor now records up to one idle start before requesting playback. It requires an unclocked input, both decoders stopped and muted, isolated optical PCM and no prior driver action on the stream. Playback still allows at most two starts. Another start after acceptance ends the trial. The successful hardware run had zero idle starts and two playback starts, so the extra idle case still needs a live repeat. A unit test covers both cases.
+
+The source now sends verified silent DTS frames while waiting for the supervisor. After a quarter second of steady output the supervisor checks the decoder and fresh optical callback before releasing the tones. The final check requires 16 seconds of stability and the same callback. The successful run had one acceptance and the OPTIC callback followed 21 microseconds later. The Fedora clock recorded eight flashes. Their local rendering offsets ranged from 0.62 to 20.54 ms. These offsets exclude the television and receiver.
+
+The optical build passed 31 unit tests and Clippy with warnings denied. The 2,249 recorded decisions still matched on Linux, emulated ARM and the C5. The first two targets also rejected the 34 injected faults. After each hardware attempt the driver was absent, both source profiles matched the baseline, the TV's settings, database hashes and four HDMI profiles matched their original values, and NHK World was playing on HDMI 1 with PCM over eARC.
+
+The current test source only sends verified DTS core. LG's generated profile still advertises DTS-HD to Fedora on Optical. A general solution needs to limit the advertised formats by output and handle output changes before enabling arbitrary players.
+
+### Optical EDID comparison
+
+Replacing just the audio block in the saved stock HDMI 3 profile reproduced the entire EDID Fedora read during all three muted trials. Two offline reconstructions of that same capture passed checksum and exact restoration checks.
+
+| Candidate | Audio block | Effect |
+|---|---|---|
+| Reuse the ARC filter | `2c0957071507505707013d04c0` | Adds 48 kHz DTS core and removes LG's original MAT descriptor. |
+| Preserve the original descriptors | `2f0957071507505707013d04c0670407` | Adds only the 48 kHz DTS core descriptor. Leaves eight bytes of space in the CTA extension. |
+
+Both exclude DTS-HD and preserve every non-audio block. The second option changes fewer of LG's decisions. Neither candidate was sent to the TV. Whether the built-in profile can retain a per-input override through a sound output change is still open.
 
 ## Limits
 
