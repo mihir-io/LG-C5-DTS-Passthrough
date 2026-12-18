@@ -186,6 +186,18 @@ A further 48 combinations covered the three output types, two slots, both input 
 
 The final diagnostic build passed 39 Rust tests and Clippy. All 2,249 decisions from 19 recordings matched on the host, emulated ARM and C5. Both offline builds stopped on all 34 injected errors. Both completed Optical runs returned to matching baseline snapshots with the driver absent, original model and database hashes, original EDIDs and selectors, HDMI 1 PCM over eARC, and advancing NHK World video. The results leave open whether another firmware path could extract a core.
 
+### Admitting the DTS mixer request on Optical and regular ARC
+
+Allowing the request alone did not select a core extractor in the saved C5 code. In 64 offline comparisons, the original setter rejected DTS. For the paired runs, the workstation allowed the setter to copy a PCM request, then changed only the codec field to DTS at the routing dispatcher's entry in the emulator. LG retained the requested DTS value in the descriptor. Its next conversion routine logged an unsupported output and selected PCM. Each pair produced identical routing arguments, modeled connections and DSP property writes. The matrix covered two outputs, both decoder slots, core and MA inputs, both mix options, initial and repeated selection, and the resident routing rules enabled and disabled. HDMI input setup was held constant within each pair.
+
+The control numbers have different meanings at different layers. The mixer uses 4 for DTS. Supplying 4 directly to the lower encoder routine selected MAT. Separate classification checks reproduced nonzero results for known AC-3, E-AC-3 and AAC combinations. Across 21 synthetic input tags and both mix options, the DTS request gave the same classification as PCM. The modeled HDMI codec, mode and final data-drop value for Optical also matched the earlier captures for standalone core and MA.
+
+In 16 additional offline pairs, forcing the bypass route for either request only changed the HDMI input's data-drop setting after startup. The MA input retained its HD codec, high-bit-rate mode and 192 kHz rate. The generic 48 kHz output setup appeared for both core and HD. That field cannot confirm the payload. No output status event was supplied.
+
+The saved DSP connection graphs put HDMI output 1 on the encoded bypass path and output 0 on the decoder path. The bypass module forwards its input buffer. The separate main-path event sets the same `bypass-reform` flag for both DTS and MA. The matching handler skips reformatting when that flag is set. Neither of the two checked DSP reformatter registries includes a DTS handler. The HDMI parser has a DTS frame-size routine, which by itself does not establish that a core gets separated and repacked.
+
+These are host-side replays and targeted firmware checks. They do not execute the DSP firmware or measure a signal on the receiver. No modified mixer command was sent to a live TV. Keep regular ARC and Optical limited to source-supplied DTS core. A future extraction test needs evidence of core-sized data and new DTS bursts after conversion, before enabling a physical output. The earlier matched sample provides a reference of 2,012 core bytes per 2,092-byte MA frame.
+
 ## Limits
 
 These are short supervised experiments. The hybrid tests document earlier behavior. The native tests only cover the cases identified above. The full physical cable, Bluetooth and display-mode matrix has not been repeated with every Rust revision. The extended listening and soak test remains deferred. Recordings, workstation tools and private device inputs remain on the development machine.
