@@ -69,4 +69,19 @@ The stock direct ARC captures on HDMI 1 and 3 contained `26 095707 150750` (PCM 
 
 [LG's webOS 25 output table](https://kr.eguide.lgappstv.com/manual/w25/w25_us25/enga.html) lists Dolby Digital over Optical for a TrueHD HDMI input, and Dolby Digital, Dolby Digital Plus or Atmos over regular ARC, subject to model and receiver support. Only eARC lists TrueHD as an output. The source's EDID describes acceptable HDMI input. It cannot prove which format reached a downstream receiver. We did not measure a forced TrueHD conversion during this experiment.
 
+### Stock TrueHD with Optical selected
+
+On this C5, Pass Through can still request a Dolby Digital encode. An offline trace ran the saved, unmodified LG audio library and kernel routines with no DTS policy. The HDMI 3 reference was a stock AC-3 recording. Its source saw the Optical EDID above and the TV reported direct output with mixing disabled. The TrueHD inputs below are simulated.
+
+In `libumi`, `setOutputTypeForPassThrough` checked the re-encode priority and took the Dolby path for TrueHD. The Optical codec and mix selectors supplied the five values for `Sndout OPTIC Outputtype`. A separate execution of LG's driver received those exact values.
+
+| Input | Optical mixer request | Driver action |
+| --- | --- | --- |
+| TrueHD or TrueHD Atmos | `2 2 0 0 1` | MAT decoder, mixer, AC-3 encoder, Optical at 48 kHz |
+| Dolby Digital Plus | `2 2 0 0 1` | AC-3 encoder to Optical at 48 kHz |
+| Dolby Digital with matching decoder information | `2 2 0 0 0` | Direct compressed output, no encoder |
+| PCM | `2 1 0 0 1` | PCM output, no encoder |
+
+For both TrueHD labels the driver issued `codec=ac3` to the encoder and connected the mixer to the encoder and the encoder to Optical. The same result held across two decoder slots, two HDMI channel readbacks and ten decoder information values per label. These are repeatability checks of the control path. Hardware calls and status replies were simulated, with an encoder available. No DSP frames, output channel count or receiver lock were measured. No TV-side tracing or software change was needed.
+
 Preserve the existing Dolby descriptors. The [DTS-HD checks](VALIDATION.md) have not established an equivalent automatic extraction path for this C5. Advertise only the core on direct ARC and Optical until the complete incoming HD to outgoing core path is verified.
