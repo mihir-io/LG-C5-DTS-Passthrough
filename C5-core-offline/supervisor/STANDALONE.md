@@ -90,7 +90,9 @@ With the stock TrueHD model, Pass Through and Optical selected, the C5 converted
 
 * Fedora played 30 seconds of silent 48 kHz TrueHD directly to the TV. The HDMI link carried MAT at 192 kHz. The separate HDMI output to the receiver was left alone. The source verified the stream digest and live ALSA parameters.
 * The C5 reported TrueHD after 0.63 s. At 1.01 s its decoder reported PCM output and the Optical transmitter reported `DD` with mixing enabled. All 73 observations from then through 29.80 s agreed. The Optical underflow counter rose during startup and stayed at 68 after lock. The driver's fresh Optical callback confirmed AC-3 at 48 kHz. ARC and eARC were inactive.
-* The generated file decoded locally as 5.1 in every frame. The C5 reported two channels at both the decoder input and its PCM output. The test verifies the converted format. Surround preservation and audible quality remain unverified.
+* The generated file decoded locally as 5.1 in every frame. The C5 reported two channels at both the decoder input and its PCM output. During a second 30-second run with the same stream, the receiver's input channel display confirmed **Dolby Digital 2.0**. The TV reported DD from 1.04 s through the final observation at 29.75 s. The underflow counter was stable after lock.
+
+The Optical callback alone cannot distinguish these cases. The earlier direct AC-3 control with a verified 5.1 source also logged `OPTIC ac3 2 ch 2 acmod 48000 Hz`, even though LG's decoder reported six source channels and the output used passthrough. The receiver reading establishes stereo for this TrueHD sample. The test does not identify where the channel count changed or establish how other TrueHD encodes behave.
 
 After playback, the original HDMI input, sound settings including output history, stock EDIDs on all four sockets, configuration hashes and EIM cache matched the baseline. The source recovered its original HDMI profile and the TV resumed PCM on eARC.
 
