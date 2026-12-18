@@ -33,6 +33,8 @@ As further tests produce evidence, compare how often each approach interrupts a 
 
 On Optical, LG replaces the active input's dynamic audio block with a built-in profile and changes the corresponding control record. With the temporary DTS model active, the built-in profile can briefly include DTS-HD. The [Optical filter](src/device/optical_profile.rs) adds only six-channel 48 kHz DTS core to the original non-DTS descriptors on the two measured source inputs. The fixture waits for both devices to read back the filtered profiles before starting Optical playback. Ordinary players could select HD before that update reaches them. Moving the filter into LG's generator remains worth investigating.
 
+The [isolated Optical diagnostic](src/device/optical/dark.rs) measures what happens when the player sends the full DTS-HD MA signal. It leaves LG's wider profile in place temporarily, disables the optical light using the stock mixer and checks both light readbacks. This mode needs a separately verified silent source and the lab controller. It does not enable HD on Optical in normal use. The [paired comparison](VALIDATION.md) found no automatic core extraction. Keep asking the player for core on Optical and direct ARC.
+
 ## Timing and a future standalone supervisor
 
 The current test controller has a fixed session budget. A slow start can end a test. Each guard also has its own timeout. The direct ARC experiment observes 620 ms of stable source presence after a change and bounds the wait for that observation. These numbers describe the measured lab setup.

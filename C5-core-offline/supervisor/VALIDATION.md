@@ -157,6 +157,35 @@ Two standalone silent runs reached this stale state with one idle start. The fir
 
 The final Rust build passed 37 unit tests and Clippy with warnings denied. Rebuilding the staged Rust sources in a fresh directory produced the same ARM executable as the live switch and final startup checks. The stopped-player DTS-HD checks preceded the last adjustment to the live core handover limit.
 
+## Can the C5 extract the embedded core?
+
+**No automatic extraction was observed on Optical.** Direct ARC remains unverified with an HD input. Both outputs should continue to advertise only core within the DTS family. Full MA passthrough on capable eARC receivers is unchanged.
+
+### Matched Optical inputs
+
+Fedora fed the same HDMI input on firmware 33.31.69. The controller verified the source endpoint, HDMI capabilities, audio format and carrier digest. The two runs used identical broad EDIDs with both DTS descriptors. The test kept LG's Optical output open and connected while disabling its light through the stock mixer. Both the light control and the output status reported off. The diagnostic checked the light repeatedly, kept ARC and eARC inactive and used the existing sound, driver and model rollback processes. No new audio route was allowed by the C driver.
+
+The test unpacked 96 silent MA bursts. Each contained a 2,012-byte core and 80 bytes of extensions. Concatenating the 96 core frames produced the same 193,152 bytes as FFmpeg's core filter. The control sent those exact frames in DTS core bursts. The HD trial sent the original MA bursts. Both decoded to silence on the workstation.
+
+| Input | HDMI lock | LG HDMI processor | Optical result |
+|---|---|---|---|
+| Extracted core | 48 kHz for 3.679 s | Type 11, 2,012 bytes per frame | Pass-Through, one fresh accepted event 5 on output 2 and a 48 kHz callback |
+| Original MA | 192 kHz for 3.644 s | Type 17, HBR, 2,092 bytes per frame | PCM mode throughout lock, no new format event or acceptance |
+
+The times measure continuous input lock. The core output took additional time to enter passthrough. In two samples of the HDMI processor's elementary stream counters, the core count increased by 32 frames and 64,384 bytes. The HD count increased by 96 frames and 200,832 bytes. This is consistent with retaining the full HD payload at that stage. Those counters can stop while the separate bypass path is active. They cannot measure bytes on the optical cable. PCM is the reported output mode. No PCM decoding, audible output or receiver behavior was established by this isolated test.
+
+The diagnostic initially stopped at the silent PCM lead-in, then on the control's first valid DTS callback because the idle check was still active. The revised version allows provisional labels only before lock, measures starts from the pre-playback baseline and verifies the optical callback in the core control. A separate preflight stopped before loading the module when the idle player exited. Only the two completed runs above count toward the comparison.
+
+### LG's output selection and stock checks
+
+The workstation replayed LG's saved ARM audio selection routines with synthetic input labels and receiver capabilities. It supplied stand-ins for the receiver, logging, C++ helpers and mixer transport. Both DTS and DTS-HD MA labels selected Optical codec 4. With the DD and PCM capabilities reported during the earlier direct Yamaha ARC tests, the HDMI return selection ended at PCM. A hypothetical sink advertising DTS alone selected codec 4 for MA. An MA-capable sink selected the HD value. Choosing a label does not transform the compressed frames.
+
+The Optical and regular ARC setters both built five-field requests for codec 4. In the saved kernel, the stock output controls returned an error for these requests before routing. The corresponding PCM requests succeeded. This held for both decoder slots, both mix options and both input codecs across 32 cases. Decoder admission was assumed. The tests did not send alternative control values to a live TV.
+
+A further 48 combinations covered the three output types, two slots, both input codecs, simulated core and HD events and the driver rules enabled or disabled. An HD decoder did not accept a core event on either output. Optical excluded HD routing. The C module shares a return mask between ARC and eARC and can accept an HD event there if the supervisor's restrictions are absent. A shared mask cannot establish a valid HD transmission over legacy ARC. Keep the direct ARC profile limited to core. The OREI remained connected throughout, so these ARC results are offline evidence only. A direct Yamaha test would require separate protection against forwarding an unmodified HD signal.
+
+The final diagnostic build passed 39 Rust tests and Clippy. All 2,249 decisions from 19 recordings matched on the host, emulated ARM and C5. Both offline builds stopped on all 34 injected errors. Both completed Optical runs returned to matching baseline snapshots with the driver absent, original model and database hashes, original EDIDs and selectors, HDMI 1 PCM over eARC, and advancing NHK World video. The results leave open whether another firmware path could extract a core.
+
 ## Limits
 
 These are short supervised experiments. The hybrid tests document earlier behavior. The native tests only cover the cases identified above. The full physical cable, Bluetooth and display-mode matrix has not been repeated with every Rust revision. The extended listening and soak test remains deferred. Recordings, workstation tools and private device inputs remain on the development machine.

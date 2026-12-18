@@ -1,6 +1,7 @@
 //! Bounded measurement on the optical transmitter. The HDMI return channel
 //! remains physically connected and must be quiet before sampling S/PDIF.
 use super::*;
+mod dark;
 
 pub(super) const OPTICAL: [&str; 5] = [
     "external_optical",
@@ -669,7 +670,7 @@ fn dts_window(t: &mut Trial<'_>, base: &Snapshot) -> Result<()> {
     observed
 }
 
-pub(super) fn probe() -> Result<()> {
+pub(super) fn probe(measure_hd: Option<bool>) -> Result<()> {
     check(Snapshot::read()?.enhanced, "requires measured OREI return")?;
     session(|base, id, _, mg, dg| {
         check(base.enhanced, "unexpected baseline")?;
@@ -684,7 +685,10 @@ pub(super) fn probe() -> Result<()> {
             idle_starts: None,
             idle_matches: 0,
         };
-        let result = dts_window(&mut trial, base);
+        let result = match measure_hd {
+            None => dts_window(&mut trial, base),
+            Some(hd) => dark::measure(&mut trial, base, hd),
+        };
         // A source whose host disappeared expires independently in five seconds.
         if result.is_err() {
             sleep(5350)
@@ -692,6 +696,9 @@ pub(super) fn probe() -> Result<()> {
         dg.send("tick")?;
         mg.send("tick")?;
         g.finish("restored")?;
+        if measure_hd.is_some() {
+            dark::off_at_rest(id)?;
+        }
         check(history()? == previous, "optical history")?;
         dg.send("tick")?;
         mg.send("tick")?;

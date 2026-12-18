@@ -9,7 +9,7 @@ const STOCK: [&str; 2] = [
     "cf2ff67b5405d318ea663816c3659125c68d091971db81113eef005481064c0b",
     "08cd84dc0e43740cb014213995a46cb130e30e083e9f15ff593089e5e699f415",
 ];
-const BROAD: [&str; 2] = [
+pub(super) const BROAD: [&str; 2] = [
     "211783b42ab2baeeaab1bb4d89cc266a08ee0ccb96b95c08ac3238eb2c74fa66",
     "0012be7a31ff7b1c5043535c287808c14414e1495b950f03fef47bcd934fea3e",
 ];
