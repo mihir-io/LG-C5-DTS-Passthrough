@@ -1,5 +1,7 @@
 //! Offline design check. No file I/O or registration with LG's configuration service.
 //! An HDMI-only read projection lets LG remain the sole writer of the stock object.
+mod recovery;
+
 use serde_json::{json, Value};
 
 const KEY: &str = "/tv.model/edidType";

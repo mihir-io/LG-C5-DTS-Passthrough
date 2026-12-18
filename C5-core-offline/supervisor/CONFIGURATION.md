@@ -36,6 +36,8 @@ A bind on the real factory file would leave its temporary siblings in the flash-
 
 ## Preserving unrelated writes
 
+See [recovery without SSH](BOOT_RECOVERY.md) for boot dependencies, the local app's single-setting rollback contract and the limits of a permanent change.
+
 Prefer a derived value used only by the HDMI components that actually require DTS admission. Keep LG's own authoritative object, writes and unrelated clients on the stock model. The derived view should exist only while the driver and selected output are ready. A first step is to identify each consumer that consults the model before decoder startup and verify its refresh behavior.
 
 The [offline Rust tests](src/tests/model_views.rs) exercise two logical objects with synthetic data. They check additions, deletions, unrelated model keys, the override list, a serialization round trip and conflicting snapshots. A possible full-document translation restores only the original model field before save. This assumes exclusive ownership throughout the transaction. These tests do not provide a live interception point, crash consistency, byte preservation or locking. An asynchronous copier could acknowledge a write before it is durable or overwrite a newer change. Restoring an old whole-file backup has the same stale-data hazard.
