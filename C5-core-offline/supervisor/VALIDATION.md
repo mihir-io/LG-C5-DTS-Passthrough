@@ -222,9 +222,27 @@ The first HD attempt after core ended before the panel request when the supervis
 
 The unmodified `inputAudioInfoUpdated` function from LG's detail controller ran offline with a monitored input and simulated UI bindings. With the actual reports it reproduced all three observed outcomes. A trial fallback changed only unknown badge values when the current HDMI input mode and verified active stream agreed. Across the same 105 samples the labels became Dolby Audio, DTS and DTS-HD respectively. The fallback left unknown values alone for missing audio, lost video, mismatched or absent input information and a muted decoder. This was a label-selection test. No live UI change was made.
 
-Use generic DTS-HD for a confirmed HD input. The input mode alone cannot identify MA or DTS:X. The installed controller already selects DTS-HD for MA, generic HD and Express. Both explicit `AUDIO_CODEC_DTS_X_P1` and `AUDIO_CODEC_DTS_X_P2` selected DTS:X in synthetic checks. Preserve explicit codec reports. DTS:X audio was not tested.
+Use generic DTS-HD for a confirmed HD input. The input mode alone cannot identify MA or DTS:X. The installed controller already selects DTS-HD for MA, generic HD and Express. Both explicit `AUDIO_CODEC_DTS_X_P1` and `AUDIO_CODEC_DTS_X_P2` selected DTS:X in synthetic checks. Preserve explicit codec reports.
 
-For a temporary live trial, scope the fallback to the active HDMI pipeline and require fresh input evidence. Invalidate the previous evidence on loss of signal, an input change or a codec transition. The service can briefly retain the previous decoder's metadata during acquisition. Verify the label clears on PCM or silence and that native Dolby and Atmos handling remains intact.
+## Temporary HDMI badges
+
+A single-input [QML prototype](../badges/README.md) was tested with the native HDMI 3 detail panel on the C5. The audio firmware, installed controller and app permissions stayed unchanged. When the TV resumed its preloaded copy, it skipped reading the new QML. A short guarded pause of app preloading allowed a fresh launch. The panel could not call the diagnostic status service. Instead the lab controller published two successive hardware-confirmed format observations to a short-lived record in RAM.
+
+| HDMI input | eARC observation | Expanded panel |
+| --- | --- | --- |
+| DTS core | DTS at 48 kHz, unmuted | DTS |
+| DTS-HD MA | DTS-HD at 192 kHz, unmuted | DTS-HD |
+| Stock Dolby Digital | AC-3 at 48 kHz, unmuted | Original Dolby Audio logo |
+
+The observer confirmed all three labels. Reading the record only after opening the panel caused a visible delay. The updated version collects evidence while the selected input is active. After the stream settled, the observer confirmed both DTS badges appeared together with the resolution. The UI logged a ready entry when the panel opened, with the label already resolved about 6.2 seconds earlier in each timing check. That interval reflects when the test opened the panel. The check measured readiness before opening. It did not measure the panel’s rendering latency. Before the two readings arrive, or after a change of format, the panel can still be blank.
+
+The lab checked the original controller digest, preloading marker, temporary view removal, model guard, driver removal, settings, configuration hashes, four EDIDs and the return to PCM. The DTS trials used the earlier guarded model change, which can write flash during testing. No permanent installation was made. Only the HDMI 3 test case ran on hardware. Source sessions and timing are still coordinated from a workstation.
+
+### DTS:X demo
+
+The public [Kodi Samples](https://kodi.wiki/view/Samples) Gravity demo was identified by FFprobe as DTS-HD MA + DTS:X and by MediaInfo as XLL X, eight channels at 48 kHz. The first 96 frames decoded to silence for both the core and the lossless program. For the complete 86.805-second presentation the Fedora player sent all 8,138 bursts to the C5 HDMI cable and clocked video from the HDMI transmitter. Extracting the encoded payload from the prepared bursts reproduced the full original compressed audio by SHA-256.
+
+All 112 TV observations reported DTS-HD at 192 kHz with passthrough and no increase in the eARC underflow count. The accepted callback and the input mode matched the regular MA control. The panel had DTS-HD ready at opening. The receiver displayed DTS-HD MSTR and the listener confirmed normal playback. This establishes successful playback of the compatible soundtrack. The source-side comparison ends before the TV input. There was no capture of the outgoing compressed data and the receiver could not decode DTS:X, so survival of the object metadata remains unverified. Retain the generic HD badge until a reliable distinguishing signal is available.
 
 ## Limits
 

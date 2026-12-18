@@ -5,6 +5,7 @@ Experimental, firmware-specific work on HDMI audio for an LG C5. The objective i
 * [Rust supervisor](C5-core-offline/supervisor/README.md) and [validation notes](C5-core-offline/supervisor/VALIDATION.md)
 * [Upstream C audio module and attribution](upstream/README.md)
 * [Resident C5 audio policy for Optical and HDMI return](C5-core-offline/resident/README.md)
+* [Temporary HDMI information badges](C5-core-offline/badges/README.md)
 * [Earlier isolated Optical experiment](C5-core-offline/optical/README.md)
 * [C test components](C5-core-offline) include earlier audio interface and watchdog experiments. The active C5 setup uses one Rust binary with independent guard processes and the separately built C audio module.
 
