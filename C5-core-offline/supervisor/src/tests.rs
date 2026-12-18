@@ -89,6 +89,25 @@ fn menu_deadline_is_exclusive() {
     }
 }
 #[test]
+fn arc_counters_require_observed_intermediate_steps() {
+    let row = |calls: u64| {
+        json!({"stats":{"mode":7,"selftest_passed":1,"gate_open":1,"gate_opened_by_us":1,"probe_registered":1,
+       "hd_probes_registered":2,"input_probes_registered":2,"mute_registered":1,"format_changes":0,"app_route":0,
+       "app_overrides":0,"mix_clears":0,"input_starts":1,"hd_status_accepts":1,
+       "calls_matched":calls,"mute_fixes":0,"hd_name_fixes":0}})
+    };
+    let mut s = start("arc");
+    event(&mut s, 2, "stats", row(2)).unwrap();
+    event(&mut s, 3, "stats", row(5)).unwrap();
+    event(&mut s, 4, "stats", row(8)).unwrap();
+    let mut s = start("arc");
+    event(&mut s, 2, "stats", row(2)).unwrap();
+    assert_eq!(
+        event(&mut s, 4, "stats", row(8)).unwrap_err(),
+        "ARC counter jump"
+    );
+}
+#[test]
 fn valid_message_shape_only() {
     for op in ["unknown", "repair", "open", "verify"] {
         assert!(serde_json::from_value::<Input>(

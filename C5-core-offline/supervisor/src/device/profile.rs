@@ -132,13 +132,20 @@ fn dynamic(c: &Value, enhanced: bool, port: usize) -> Result<()> {
     }
     Ok(())
 }
-pub(super) fn publish(base: &Snapshot, p: usize, prior: &str, revert: bool, id: u64) -> Result<()> {
+pub(super) fn publish(
+    base: &Snapshot,
+    p: usize,
+    prior: &str,
+    revert: bool,
+    id: u64,
+) -> Result<u64> {
     let (block, target) = pair(base.enhanced, p, revert, prior)?;
     check(receiver()?.0 == base.enhanced, "publication receiver")?;
     check(services()? == base.services, "publication services")?;
     check(cache()? == base.cache, "publication cache")?;
     check(menu()? == ORDINARY, "publication menu")?;
-    check(pins()? == [1, 1], "publication cables")?;
+    let sink = base.receiver["port"].as_u64().ok_or("receiver port")? as usize;
+    check(link_pair(p, sink)? == [1, 1], "publication cables")?;
     dynamic(&controls()?, base.enhanced, p)?;
     check(
         if revert {
@@ -159,14 +166,15 @@ pub(super) fn publish(base: &Snapshot, p: usize, prior: &str, revert: bool, id: 
         check(now() < deadline, "publication not confirmed")?;
         sleep(100)
     }
-    if !base.enhanced && !revert && p == 3 {
-        // The first source can pulse its 5 V line while acquiring the EDID.
+    let confirmed_at = now();
+    if !base.enhanced && !revert {
+        // Any source can pulse its 5 V line while acquiring the EDID.
         // Confirm stable presence before checking the next publication.
         let start = now();
         let mut up = None;
         let mut pulse = false;
         loop {
-            let levels = pins()?;
+            let levels = link_pair(p, sink)?;
             check(
                 levels[1] == 1 && now() - start < 2_700_000,
                 "ARC source did not settle",
@@ -188,7 +196,7 @@ pub(super) fn publish(base: &Snapshot, p: usize, prior: &str, revert: bool, id: 
         )?;
         report(&json!({"arc_publication":p,"source_pulse":pulse,"settled_us":now()-start}))?;
     }
-    Ok(())
+    Ok(confirmed_at)
 }
 pub(super) fn activate(base: &Snapshot) -> Result<()> {
     base.stock()?;

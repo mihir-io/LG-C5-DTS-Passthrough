@@ -28,8 +28,9 @@ The physical Off transition can follow the menu's On reply. For this test the co
 After each successful trial the driver was absent. The model setting, two configuration file hashes, service identities, four physical EDIDs and LG's control records matched the preflight snapshot. The source readbacks were checked independently. NHK World resumed on HDMI 1 with PCM.
 
 The Yamaha supplied non-UTF-8 bytes in its HDMI vendor data. The direct ARC preflight caught that before driver loading. The cable reader now looks for a single valid 5 V status field in the raw report. After changing receivers, HDMI 3 still had the previous receiver's EDID until it was selected. A guarded stock selection now handles that specific mismatch before the active trial.
+The same socket-to-driver mapping covers all four physical sockets. The active ARC test observes 5 V at each source after publication and uses LG's reported return channel. The guarded test writes only to measured source profiles. Earlier cable recordings showed no drop on the Onn during OREI reconnects. They cannot predict how an arbitrary device will respond.
 
-The final native build passed 21 unit tests and Clippy with warnings denied. The recorded decisions have SHA-256 `68d739b73e753669c2bcef9f93b8abc0805d579b2eeeb8a12948d47f12d5abca`. Another 445 decisions from three direct ARC recordings matched between Linux and emulated ARM. These are additional replays of the hybrid sessions below.
+The final native build passed 23 unit tests and Clippy with warnings denied. The recorded decisions have SHA-256 `68d739b73e753669c2bcef9f93b8abc0805d579b2eeeb8a12948d47f12d5abca`. Another 445 decisions from three direct ARC recordings matched between Linux and emulated ARM. These are additional replays of the hybrid sessions below.
 
 ## Native direct ARC experiments
 
@@ -38,6 +39,14 @@ The direct source profile advertises PCM, AC-3 and DTS core. The supervisor samp
 | Transition | Result |
 |---|---|
 | HDMI 3 → HDMI 1 → HDMI 3 | The same Fedora stream and driver passed through PCM and returned to DTS core. A fresh 48 kHz callback was followed by 2.69 s of stable output. |
+| Pass Through → Auto → Pass Through | One driver, two 48 kHz DTS callbacks. The lab source reopened only after the TV and both sources agreed on the restricted ARC profiles. |
+| ARC → TV Speaker → ARC | One driver, two 48 kHz DTS callbacks. Rust verified the original speaker selection and output history. |
+
+Both settings comparisons started with a temporary silent PCM control from Fedora. After the first DTS lock, Fedora played until the link changed. It then closed and reopened on the verified core-only profile. The lab player was controlled by the workstation. The supervisor did not restart the driver.
+
+The earlier Auto attempts exposed a missed restart deadline and extra input starts before playback. The new check observes the 5 V line during the existing settling interval. A source that leaves the TV with a stale DTS label can still trip a startup guard. The test controller stops and restores stock in this case. The PCM control isolates this condition for comparison and is not an unattended recovery strategy.
+
+A speaker transition also exposed a sampling issue. Rust now queues the direct ARC observations taken during blocking LG calls and checks them in order. A missing intermediate observation still trips the counter limit. If the queue fills, the test stops.
 
 ## Earlier live comparisons with the Python device adapter
 

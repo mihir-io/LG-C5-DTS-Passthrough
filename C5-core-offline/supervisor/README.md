@@ -17,6 +17,26 @@ cargo build --release --locked
 
 The TV build uses the `armv7-unknown-linux-musleabihf` target and an ARM cross linker. Compiling the supervisor does not produce the kernel module. Device experiments require a matching separately built module, the original measured profiles and an external test source. Private recordings and device credentials are excluded. See [validation](VALIDATION.md) for the tested combinations and limits.
 
+## Inputs and receiver roles
+
+The test layout uses an Onn on HDMI 1, a Yamaha or an OREI on HDMI 2 and a Fedora test source on HDMI 3. Device names select test fixtures on the workstation. The Rust cable reader maps a physical socket to its driver index independently of any source name. The ARC publication check follows the input being changed and the return port reported by LG.
+
+The test controller still pins known profiles, firmware, decoder assignments and switch sequences. It only publishes to HDMI 1 and 3. The wiring for a permanent installation must be discovered at runtime. Select the foreground source, derive supported formats from the current receiver and output, and remember each input's original capabilities for that connection. Invalidate those observations on disconnect or a sink change. Leave unrelated inputs alone and use LG's normal behavior when the route is unknown. A future driver must also distinguish HDMI sources from internal apps.
+
+## Future option for stock EDID generation
+
+Investigate whether LG can use a DTS-capable profile in memory when it builds each source EDID. If LG also uses that profile during renegotiation, routine input and receiver changes could need fewer repairs. This is an open design question. The current experiments still use the guarded model setting and per-input updates.
+
+Follow the current receiver and output. In the measured setup, allow DTS core on direct ARC and add DTS-HD only on a capable eARC route. LG has proposed DTS-HD even on direct ARC. Preserve unrelated capabilities and fall back to the original profile on an unknown or unsupported route. Check the EDID read by each source after a reconnect, output change and receiver swap, including when the source wakes late. Confirm restoration without a persistent model change. Audio routing and output verification remain necessary because the EDID only describes what a source may send.
+
+As further tests produce evidence, compare how often each approach interrupts a source or needs a repair. Prefer changing the generator only if the change can stay in RAM, respect every output and restore cleanly. The existing per-input method has a narrower scope and has already passed the [recorded transitions](VALIDATION.md). A shared change could affect several inputs at once.
+
+## Timing and a future standalone supervisor
+
+The current test controller has a fixed session budget. A slow start can end a test. Each guard also has its own timeout. The direct ARC experiment observes 620 ms of stable source presence after a change and bounds the wait for that observation. These numbers describe the measured lab setup.
+
+In a standalone implementation, waiting for a source or receiver should have no overall deadline. Give each control request and provisional callback its own expiry. A timeout must discard that attempt, stop any unsafe operation and release its temporary state. Re-evaluate on a new link event or a bounded retry with backoff. Only accept a fresh callback for the current source and receiver. Test slow wake, a delayed handshake, a late callback from a prior connection and a permanent disconnect before enabling unattended operation.
+
 ## How a session works
 
 1. [Device inspection](src/device/mod.rs) checks the firmware, services, receiver, menu, database hashes, four HDMI EDIDs and stock PCM. After a receiver swap a separate stock check can refresh an inactive HDMI 3 profile by selecting the input and returning to HDMI 1. [Driver checks](src/device/driver.rs) compare the selected audio module and eight stock module digests against the tested build.

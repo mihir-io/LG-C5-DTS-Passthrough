@@ -248,8 +248,7 @@ pub(super) fn edid_bytes(s: &str) -> Result<Vec<u8>> {
     Ok(v)
 }
 pub(super) fn edid(port: usize) -> Result<String> {
-    check((1..=4).contains(&port), "HDMI port")?;
-    let s = text(&format!("/proc/lg/hdmi20/port{}/edid", 4 - port))?;
+    let s = text(&format!("/proc/lg/hdmi20/port{}/edid", driver_index(port)?))?;
     Ok(sha(&edid_bytes(&s)?))
 }
 pub(super) fn ports() -> Result<[String; 4]> {
@@ -272,8 +271,21 @@ fn cable_level(bytes: &[u8]) -> Result<u8> {
         _ => Err("ambiguous cable level"),
     }
 }
+// The C5 labels its HDMI sockets 1..4 and numbers its driver instances in
+// reverse order. Neither identity depends on the attached device.
+pub(super) fn driver_index(port: usize) -> Result<u8> {
+    check((1..=4).contains(&port), "HDMI socket")?;
+    Ok((4 - port) as u8)
+}
+pub(super) fn link_pair(source: usize, sink: usize) -> Result<[u8; 2]> {
+    check(source != sink, "source is the return channel")?;
+    let a = driver_index(source)?;
+    let b = driver_index(sink)?;
+    Ok([cable(a)?, cable(b)?])
+}
 pub(super) fn pins() -> Result<[u8; 2]> {
-    Ok([cable(1)?, cable(2)?])
+    // Reference pair for the historical Fedora / ARC replay contract.
+    link_pair(3, 2)
 }
 pub(super) fn foreground() -> Result<String> {
     let v = luna("front", json!({}))?;
@@ -333,6 +345,14 @@ pub(super) fn display() -> Result<[String; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn socket_mapping_is_device_independent() {
+        assert_eq!([1, 2, 3, 4].map(driver_index), [Ok(3), Ok(2), Ok(1), Ok(0)]);
+        for p in [0, 5, usize::MAX] {
+            assert!(driver_index(p).is_err());
+        }
+        assert!(link_pair(2, 2).is_err());
+    }
     #[test]
     fn binary_spd_keeps_pin_strict() {
         assert_eq!(

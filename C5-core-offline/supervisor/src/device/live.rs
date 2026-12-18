@@ -45,11 +45,15 @@ fn scoped(last: &Stats, c: &Stats, hd: bool) -> Result<()> {
 struct Sampler {
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<Result<usize>>>,
+    arc_rows: Receiver<(u64, Stats)>,
 }
 impl Sampler {
     fn start(id: u64, hd: bool) -> Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let done = stop.clone();
+        // Preserve order while the main controller waits on LG. A stalled
+        // reader cannot block sampling or silently discard an event.
+        let (tx, arc_rows) = std::sync::mpsc::sync_channel(384);
         let worker = thread::Builder::new()
             .stack_size(384 * 1024)
             .spawn(move || {
@@ -60,6 +64,10 @@ impl Sampler {
                     let c = counters()?;
                     check(owner()? == id, "sampler ownership")?;
                     scoped(&last, &c, hd)?;
+                    if !hd {
+                        tx.try_send((now(), c.clone()))
+                            .map_err(|_| "ARC sampler backlog")?;
+                    }
                     let frame = Frame::read(3)?;
                     if hd && !frame.output(true) {
                         let (start, base) = outage.get_or_insert_with(|| (now(), last.clone()));
@@ -98,6 +106,7 @@ impl Sampler {
         Ok(Self {
             stop,
             worker: Some(worker),
+            arc_rows,
         })
     }
     fn healthy(&self) -> Result<()> {
@@ -141,7 +150,37 @@ impl Engine<'_> {
     }
     pub fn stats(&mut self) -> Result<Stats> {
         check(owner()? == self.id, "session owner")?;
-        let stats = counters()?;
+        if self.base.enhanced {
+            return self.accept_stats(counters()?);
+        }
+        let mut item = self
+            .sampler
+            .arc_rows
+            .recv_timeout(Duration::from_millis(240))
+            .map_err(|_| "no ARC counter sample")?;
+        loop {
+            let (at, row) = item;
+            let stats = self.accept_stats(row)?;
+            match self.sampler.arc_rows.try_recv() {
+                Ok(next) => item = next,
+                Err(TryRecvError::Empty) => {
+                    check(now() - at < 220_000, "stale ARC counters")?;
+                    return Ok(stats);
+                }
+                Err(TryRecvError::Disconnected) => return Err("ARC sampler ended"),
+            }
+        }
+    }
+    fn accept_stats(&mut self, stats: Stats) -> Result<Stats> {
+        if !self.base.enhanced
+            && self.policy.as_ref().is_some_and(|s| {
+                s.counts[..2] != [stats["input_starts"], stats["hd_status_accepts"]]
+            })
+        {
+            report(
+                &json!({"starts":stats["input_starts"],"accepts":stats["hd_status_accepts"],"elapsed":now()-self.start,"matches":stats["calls_matched"],"fixes":stats["mute_fixes"]}),
+            )?;
+        }
         crate::dispatch(
             &mut self.policy,
             Input {
@@ -185,7 +224,7 @@ impl Engine<'_> {
  "profile":s.receiver["profile"],"device":"arc","model":s.model,
  "menu":[s.menu[0],s.menu[1],s.menu[2],s.menu[3],sim["settings"]["simplinkEnable"]],
  "arc_on":f.arc_on,"earc":f.outputs.3[0],"output":f.outputs.2[..3],"optical":f.outputs.1[..3],
- "capabilities":s.receiver["capabilities"],"receiver_port":2}),
+ "capabilities":s.receiver["capabilities"],"receiver_port":s.receiver["port"]}),
         )
     }
     pub fn restrict(&mut self, prime: bool) -> Result<()> {
@@ -207,23 +246,31 @@ impl Engine<'_> {
             plan["action"] == "restrict" && plan["block"] == "290957071507503d04c0",
             "no core limit",
         )?;
+        let mut last_publish = None;
         for p in plan["ports"].as_array().ok_or("plan ports")? {
             let port = p.as_u64().ok_or("port")? as usize;
             check(matches!(port, 1 | 3), "non-source port")?;
-            profile::publish(
+            last_publish = Some(profile::publish(
                 self.base,
                 port,
                 link["links"][port - 1].as_str().ok_or("EDID")?,
                 false,
                 self.id,
-            )?;
+            )?);
             self.beat()?;
         }
         if prime {
-            profile::launch(3)?
+            profile::launch(3)?;
+            let since = last_publish.ok_or("initial ARC setup")?;
+            sleep((since + 2_850_000).saturating_sub(now()).div_ceil(1000));
+        } else if let Some(at) = last_publish {
+            // Cable observation is part of the original 2.1 s settling
+            // interval after the write. Never extend the driver's lease.
+            let left = (at + 2_100_000).saturating_sub(now());
+            sleep(left.div_ceil(1000));
         }
-        sleep(if prime { 2850 } else { 2100 });
         let next = self.arc_link()?;
+        self.stats()?;
         check(
             self.event("readback", json!({"link":next}))?["action"] == "listen",
             "ARC source return",
@@ -485,10 +532,14 @@ impl Engine<'_> {
         if !self.base.enhanced {
             self.restrict(true)?;
         }
-        self.stream(rx, switch, toggle, 1)?;
-        if let Plan::Menu(leg) = plan {
-            self.excursion(leg)?;
-            self.stream(rx, false, false, 2)?;
+        let trip = if let Plan::Menu(leg) = plan {
+            Some(leg)
+        } else {
+            None
+        };
+        self.stream(rx, switch, toggle, 1, trip)?;
+        if trip.is_some() {
+            self.stream(rx, false, false, 2, None)?;
         }
         self.event("close", json!({}))?;
         Ok(())
@@ -499,6 +550,7 @@ impl Engine<'_> {
         switch: bool,
         toggle: bool,
         count: u64,
+        trip: Option<guard::Excursion>,
     ) -> Result<()> {
         let from = now();
         self.beat()?;
@@ -508,6 +560,12 @@ impl Engine<'_> {
                 profile::launch(3)?;
             }
             self.play(rx, &codec, from, count)?;
+            if let Some(leg) = trip {
+                // Leave the encoded stream running up to the real link loss.
+                // The workstation closes the source when its EDID disappears.
+                report(&json!({"link_change":leg.target()}))?;
+                self.excursion(leg)?;
+            }
             if switch && !self.base.enhanced {
                 self.arc_cycle(rx)?;
             } else if switch || toggle {

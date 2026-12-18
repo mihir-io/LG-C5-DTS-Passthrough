@@ -101,7 +101,7 @@ fn receiver() -> Result<(bool, Value)> {
     check(a["earcSADs"] == templates[0], "sink template")?;
     Ok((
         enhanced,
-        json!({"templates":templates,"caps":caps,"profile":s["arcProfile"],"activation":s["arcActivation"],"capabilities":s["earcCapability"]}),
+        json!({"port":a["arcHDMIPort"],"templates":templates,"caps":caps,"profile":s["arcProfile"],"activation":s["arcActivation"],"capabilities":s["earcCapability"]}),
     ))
 }
 fn baseline_links(enhanced: bool) -> [&'static str; 4] {

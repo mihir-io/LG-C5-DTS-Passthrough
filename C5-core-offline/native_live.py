@@ -24,7 +24,7 @@ def source(codec,direct=None,toggle=False):
     compile(raw,"<silent Fedora>","exec")
     return Peer(codec,raw.encode("ascii"))
 
-def live(pipe,pin,tag,codec,*,switch=False,toggle=False,menu=None):
+def live(pipe,pin,tag,codec,*,switch=False,toggle=False,menu=None,pcm_control=False):
     check(codec in ("DTS","DTS_HD"),"codec")
     dest=build.OUT/(tag+".json")
     check(not dest.exists(),"new capture name")
@@ -40,6 +40,7 @@ def live(pipe,pin,tag,codec,*,switch=False,toggle=False,menu=None):
         check_sources(direct,inputs(),False)
         target=sha256(direct.plan.trial).hexdigest()
     check(not toggle or not (direct or switch),"eARC only")
+    check(not pcm_control or direct,"stock PCM control only on ARC")
     check(menu is None or (direct and not switch and not toggle and menu in ("auto","speaker")),"direct setting scope")
     mode="--c5-arc-"+menu if menu else "--c5-toggle" if toggle else "--c5-switch" if switch else "--c5-trial"
     cmd,data=command(pipe,pin,mode,binary,driver())
@@ -60,35 +61,62 @@ def live(pipe,pin,tag,codec,*,switch=False,toggle=False,menu=None):
     monitor=threading.Thread(target=read,daemon=True)
     monitor.start()
     player=None
+    primer=None
     def send(s):
         tv.stdin.write(s.encode("ascii")+b"\n")
         tv.stdin.flush()
     try:
+        if pcm_control:
+            primer=source("PCM",direct)
+            k,v=primer.q.get(timeout=5)
+            check(k=="ready" and v[0]=="PCM" and v[3]==[4,130,0,2] and v[4]==sha256(direct.plan.stock).hexdigest(),"PCM precondition")
+            primer.send(b"K")
+            pcm_until=time.monotonic()+24
+            next_pcm=time.monotonic()+.5
         tv.stdin.write(data)
         tv.stdin.flush()
         started=time.monotonic()
         next_beat=0
+        changing=False
         while time.monotonic()-started<155:
             try:v=events.get(timeout=.13)
             except queue.Empty:v={}
             if v is None:break
             if v:print("C5",str(v)[:218],flush=True)
+            if primer is not None:
+                if primer.proc.poll() is not None or v.get("request")=="source":
+                    rec["control"]=primer.close()
+                    primer=None
+                    last=rec["control"]["events"][-1]
+                    check(last[0]=="done" and last[1][0]==0 and last[1][2:4]==[[4,130,0,2],"closed"],"PCM did not close")
+                elif time.monotonic()>=next_pcm and time.monotonic()<pcm_until:
+                    try:primer.send(b"K")
+                    except BrokenPipeError:pass
+                    next_pcm=time.monotonic()+.5
             if v.get("request")=="source":
-                check(player is None and observe()["digest"]==target,"source EDID")
-                if direct:check_sources(direct,inputs(),True)
+                changing=False
+                check(player is None,"source already active")
+                if direct:
+                    peers=inputs()
+                    check_sources(direct,peers,True)
+                    check(peers["digest"]==target,"source EDID")
+                else:check(observe()["digest"]==target,"source EDID")
                 player=source(codec,direct,toggle)
                 kind,ready=player.q.get(timeout=6)
                 check(kind=="ready" and ready[0]==codec and ready[4]==target and ready[3]==[6,130,0,14 if codec=="DTS_HD" else 2],"source readback")
                 player.send(b"K")
                 send(codec)
                 next_beat=time.monotonic()+.35
+            if v.get("link_change"):
+                check(direct and menu and player is not None and not rec["peers"],"unexpected source handover")
+                changing=True
             if v.get("request")=="stop" and player is not None:
                 info=player.close()
                 rec["peers"].append(info)
                 player=None
                 send("stopped")
             if v.get("stock"):break
-            if player:
+            if player and not changing:
                 if time.monotonic()>=next_beat:
                     check(player.proc.poll() is None,"source exited")
                     player.send(b"K")
@@ -101,6 +129,9 @@ def live(pipe,pin,tag,codec,*,switch=False,toggle=False,menu=None):
         else:raise ValueError("live deadline")
     except Exception as e:rec["errors"].append(str(e)[:150])
     finally:
+        if primer is not None:
+            try:rec["control"]=primer.close()
+            except Exception as e:rec["errors"].append(str(e)[:110])
         if player is not None:
             try:rec["peers"].append(player.close())
             except Exception as e:rec["errors"].append(str(e)[:110])
@@ -175,6 +206,9 @@ def verify(rec):
             check(stamp>t["callback"] and back["resumed"]==rec["codec"] and back["count"]==2 and
                   back["owner"]==t["owner"] and back["steady_us"]>2_500_000,"eARC toggle evidence")
             samples=[s for s in samples if s[2]==TRIAL]
+        if rec.get("menu") and count==1 and samples and samples[-1][2]!=rec["target"]:
+            # The first changed EDID terminates the peer immediately.
+            samples=samples[:-1]
         check(p["exit"]==0 and len(samples)>=(3 if rec.get("direct") else 5) and all(s[1] and s[2]==rec.get("target",TRIAL) for s in samples)
             and p["events"][-1][0]=="done" and p["events"][-1][1][0]==0,"Fedora output")
         check(t["verified"]==rec["codec"] and t["steady_us"]>=(1_600_000 if rec.get("direct") else 2_300_000) and t["count"]==count and
