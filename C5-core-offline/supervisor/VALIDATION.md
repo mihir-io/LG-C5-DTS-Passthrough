@@ -10,6 +10,8 @@ The verifier checks the expected actions, output formats, update counts and term
 
 ## Native C5 experiments
 
+The [40-minute endurance run](ENDURANCE.md#hardware-results-on-firmware-333169) kept the same driver loaded through DTS core, PCM and DTS-HD MA. Both timed streams passed. The automatic final PCM assertion found a sleeping source. A separate check after waking it verified normal 48 kHz PCM and the complete stock configuration.
+
 The [idle initialization test and startup ordering analysis](IDLE-STARTUP.md) cover the no-signal case separately from the PCM and encoded playback trials.
 
 The [late-loading hardware trial](DECODER-RETRY.md#hardware-trial) starts each silent HDMI stream with the module absent. Both DTS core and DTS-HD MA reached a fresh eARC output callback after rejection, insertion, codec selection, decoder start and one reevaluation of the existing audio output. This tests recovery on a running set. The separate first-EDID and boot-order questions remain open.

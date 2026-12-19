@@ -4,6 +4,8 @@ On firmware 33.31.69, LG's own generator can supply the DTS core and DTS-HD desc
 
 ## Recovering a stream already in progress
 
+The [resident follow-up](ENDURANCE.md) integrated the one-time retry with the running supervisor. The same module then handled a later DTS-HD MA stream through LG's normal route. Each format ran for 20 minutes without an underflow increase during playback.
+
 The [late-loading worker](DECODER-RETRY.md#standalone-recovery-on-a-running-tv) handles a different point in playback. The source has already read a DTS-capable offer and LG has already rejected a decoder request. The worker checks the installed profile and retries the audio path using TV-local evidence. It makes no EDID or model writes. The temporary experiment around it publishes a known offer on one socket so the source can start with the driver absent.
 
 Saving `TrueHD+dts` while the feature is enabled could let LG offer DTS before the worker runs. The model value alone cannot establish the first EDID a source actually reads. It also cannot force a player to replace an existing PCM track. Cold power-on, resume, disabling the feature and handling an unavailable driver remain separate validation steps.
