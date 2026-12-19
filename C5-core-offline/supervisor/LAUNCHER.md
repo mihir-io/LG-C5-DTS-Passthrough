@@ -1,6 +1,6 @@
 # Rust launcher and independent boot guard
 
-**Development implementation for the C5 on 33.31.69.** The launcher ran in bounded RAM trials with real HDMI traffic on a fully started C5. A separate [one-use timing job](#real-homebrew-job-timing) ran during three stock restarts. Driver activation during boot, clean shutdown and wake behavior still need testing. No installer or automatic driver startup job is included.
+**Development implementation for the C5 on 33.31.69.** The launcher ran in bounded RAM trials with real HDMI traffic on a fully started C5. A separate one-use timing job ran during [three stock restarts](#real-homebrew-job-timing) and [two restarts with DTS enabled in the model](#startup-with-truehddts). Driver activation during boot, clean shutdown and wake behavior still need testing. No installer or automatic driver startup job is included.
 
 ## What starts
 
@@ -121,4 +121,19 @@ Homebrew's failsafe marker was present at all three entries and observed clear a
 
 The timing example passed Clippy with warnings denied and its filesystem test on native Linux and ARMv7 under QEMU. The tested ARM image was 345,620 bytes, SHA-256 `08cc6c01368ca8a5517611aa7c0a5cd7e6247e9a67abdc1400dbfa84d6c0c283`.
 
-The next comparison needs `TrueHD+dts` in effect across startup with no driver loaded. Measure the actual decoder events and both observation times before deciding whether to change any time limit. Shutdown, clean retirement and skipping a spent receipt on a fresh launch remain separate tests.
+## Startup with TrueHD+dts
+
+We saved the single model setting once, verified the new file and kept it through two orderly restarts. Both used the same timing executable, silent tracks and eARC path as the stock tests. Neither the custom audio module nor the launcher ran. The source's hardware playback counter kept advancing through HDMI reconnection. The C5 identified each input and LG requested a decoder. The kernel rejected the codec, then logged a failed Start on the same task and decoder slot. The eARC readbacks showed an active link with zero channels. An unsupported-audio notification was observed during the core trial.
+
+| Source | HDMI detection | First failed Start | Observer entry | Age at entry | Remaining to 14 s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| DTS core | 18.360895 s | 18.362104 s | 30.250086 s | 11.887982 s | 2.112018 s |
+| DTS-HD MA | 18.813832 s | 18.814511 s | 30.296271 s | 11.481760 s | 2.518240 s |
+
+**Core had two requests.** The source initially reread the old profile, then saw the full DTS profile following another link interruption. LG reported `NO_AUDIO` at 31.411292 s, just 1.161206 s after job entry. A decoder Stop at 31.486606 s invalidated the original pair. LG detected DTS again at 34.674822 s and a new Start failed at 34.675543 s. On the second restart the MA source already had the full profile and read it again after reconnecting. There was one MA rejection through the 48.72 s log sample. These runs differed in initial profile. They do not establish a codec-specific difference.
+
+The [regression test](src/device/driver/late/local/startup/opening.rs) replays normalized pairs at the measured times. It supplies a synthetic earlier log record to model an intact history and checks that missing coverage fails. It checks the strict 14 s cutoff, invalidation at Stop and selection of the second core rejection after signal loss. The native and emulated ARMv7 suites passed 152 and 150 tests respectively. Formatting and Clippy passed. No production timeout or activation rule changed.
+
+Observer entry is the earliest opportunity measured here. The production controller and owner each need their own successful observation. A new decoder operation can disqualify the evidence even sooner than the age cutoff. If the owner has already spent its permission, the second request cannot authorize another attempt. The next measurement should run both observation paths without inserting a driver or spending a permission. Check when each sees the final HDMI profile, which request it would select and whether that request survives validation.
+
+Both jobs removed themselves. After restoring `TrueHD`, two HDMI profiles still offered DTS. A stock restart with an empty job directory and input selection restored the four original EDIDs. The source independently read the original HDMI 3 profile. Both configuration files, the cache and the Homebrew script matched the baseline. We verified 48 kHz stereo PCM over eARC, zero DSP resets and no automatic restarts of the monitored audio and HDMI services.

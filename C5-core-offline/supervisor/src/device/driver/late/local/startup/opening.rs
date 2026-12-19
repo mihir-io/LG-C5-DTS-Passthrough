@@ -136,6 +136,54 @@ pub(super) fn deadline(
 mod tests {
     use super::*;
     #[test]
+    fn boot_rejections_and_profile_change_on_the_c5() {
+        // Normalized decoder events from two TrueHD+dts restarts. The job
+        // recorded entry, not a full observation. Model earlier log coverage
+        // explicitly because the captures retained only audio events.
+        let core = "[18.362041] (3172:3386) alsa_decoder_codec codec 48 (DTS) is not suppported\n\
+                    [18.362104] (3172:3386) alsa_decoder_start codec is not setted, index 1 .";
+        let ma = "[18.814469] (3172:3394) alsa_decoder_codec codec 51 (DTS_HD) is not suppported\n\
+                  [18.814511] (3172:3394) alsa_decoder_start codec is not setted, index 1 .";
+        for (events, code, entry, failed, remaining) in [
+            (core, 48, 30_250_086, 18_362_104, 2_112_018),
+            (ma, 51, 30_296_271, 18_814_511, 2_518_240),
+        ] {
+            let floor = first::lower_bound(0, entry);
+            let find = |log: &str| rejection_time(log, floor, entry, 3172, 1, code);
+            assert_eq!(find(events), None);
+            let t = find(&format!("[1.000000] coverage\n{events}")).unwrap();
+            assert_eq!(t, failed);
+            assert!(fresh_at(t, entry + remaining - 1));
+            assert!(!fresh_at(t, entry + remaining));
+        }
+
+        // LG lost core at 31.411292 s, well before the early observation
+        // could expire. Its Stop invalidates the pair even on the same port.
+        let mut window = first::Window::new(0);
+        let dts = ["1", "1", "DTS", "48000", "5184", "468750"].map(String::from);
+        let lost = ["1", "0", "NO_AUDIO", "0", "0", "0"].map(String::from);
+        assert_eq!(window.poll(30_250_086, &dts).unwrap().0, 48);
+        assert_eq!(window.poll(31_411_292, &lost), None);
+        let stopped = format!(
+            "[1.000000] coverage\n{core}\n[31.486606] (3172:3385) alsa_decoder_stop index 1 ."
+        );
+        assert!(fresh_at(18_362_104, 31_486_606));
+        assert_eq!(
+            rejection_time(&stopped, 12_250_086, 31_486_606, 3172, 1, 48),
+            None
+        );
+        let resumed = format!(
+            "{stopped}\n[34.675516] (3172:3387) alsa_decoder_codec codec 48 (DTS) is not suppported\n\
+             [34.675543] (3172:3387) alsa_decoder_start codec is not setted, index 1 ."
+        );
+        let (code, floor) = window.poll(34_675_544, &dts).unwrap();
+        assert_eq!(floor, 31_411_292);
+        assert_eq!(
+            rejection_time(&resumed, floor, 34_675_544, 3172, 1, code),
+            Some(34_675_543)
+        );
+    }
+    #[test]
     fn measured_boot_gap_allows_checked_work_but_never_a_late_first_sample() {
         let rejected = 18_027_837;
         let seen = 31_060_000;
