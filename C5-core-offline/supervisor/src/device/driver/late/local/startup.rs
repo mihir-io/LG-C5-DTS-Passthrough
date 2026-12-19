@@ -362,7 +362,12 @@ impl Backend for Tv {
                     },
                 ..
             }) => diagnostic_slot(&events, true, *slot),
-            Kind::Stream(r) => idle::rejected_proof(&events, r.proof.slot, r.proof.sig.code),
+            Kind::Stream(r) => idle::rejected_proof(
+                &events,
+                r.proof.slot,
+                r.proof.sig.code,
+                r.proof.request.is_some_and(|req| req.pcm_stop.is_some()),
+            ),
             _ => idle::proof(&events),
         }
     }

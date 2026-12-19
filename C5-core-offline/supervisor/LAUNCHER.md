@@ -4,7 +4,7 @@
 
 ## Event-based startup under evaluation
 
-Cargo feature `event-startup` selects the request and route checks described here. It has been evaluated offline. The default remains the [hardware-tested policy](https://github.com/mihir-io/LG-C5-DTS-Passthrough/commit/e46335702d97efc12b36b93b9042cd5e42333c82). The feature applies to both loading preferences and is separate from `boot-lab`. It does not add an installer or arm the launcher.
+Cargo feature `event-startup` selects the request and route checks described here. Both formats passed [on the C5](#event-based-trials-on-the-c5) in both loading modes. The default remains the [earlier timing policy](https://github.com/mihir-io/LG-C5-DTS-Passthrough/commit/e46335702d97efc12b36b93b9042cd5e42333c82). The feature is separate from `boot-lab`. It does not add an installer or arm the launcher.
 
 ### Proving the request is still current
 
@@ -30,9 +30,30 @@ The event path compares service activation and kernel event timestamps only on t
 
 The mixer still requires a current snapshot less than 350 ms old and a retry within 11 seconds of **beginning the recovery operation**. Neither limits how late a source can start playing. The 25 s heartbeat detects an unresponsive peer. The 2.1 s quiet interval protects driver removal. The 140 s automatic stop applies only to the one-use test harness.
 
-The regression suite includes retained LG event rows from core and MA startup, the core link interruption and reacquisition, and simulated delays through 600 s. Negative cases cover changed slots, ports, threads, service restarts, truncated history, malformed or superseded events, sleep and partial routing. The old recording replay exercises playback decisions separately from these new startup tests. On-device qualification should first compare the two observers with insertion disabled, then use a guarded late start and confirm the original audio path after removal.
+The regression suite includes retained LG event rows from core and MA startup, the core link interruption and reacquisition, and simulated delays through 600 s. Negative cases cover changed slots, ports, threads, service restarts, truncated history, malformed or superseded events, sleep and partial routing. The old recording replay exercises playback decisions separately from these new startup tests.
 
-The event build passed 161 native and 159 ARM unit tests under the lab configuration. The default build passed 160 native unit tests. Clippy passed with and without the feature. Both playback builds reproduced the 2,249 decisions and rejected all 34 fault injections. Separately, the Rust output checker matched the five captured eARC sequences from boot, later playback and wake. For each sequence it rejected the wrong slot, omission of any of the three events, duplicate acceptance and a mismatched callback interval. Those checks used recorded events and did not activate a driver.
+The final event build passed 162 native and 160 emulated ARM unit tests under the lab configuration. The default build passed 161 native unit tests. Clippy passed with and without the feature. Native, emulated ARM and on-device replays reproduced all 2,249 decisions from 19 recordings. Both builder targets rejected all 34 fault injections. Separately, the Rust output checker matched the five captured eARC sequences from boot, later playback and wake. For each sequence it rejected the wrong slot, omission of any of the three events, duplicate acceptance and a mismatched callback interval. Those checks used recorded events and did not activate a driver.
+
+### Event-based trials on the C5
+
+The following four one-use trials used the same ARMv7 supervisor with `boot-lab,event-startup`, SHA-256 `0808de43e10b079e5af605a6f4fbab577e0e74ead97c44b127f03f32a2d1a2fb`. All used HDMI 3, bitstream input, Pass Through and eARC with Quick Start+ off. For power-on the source kept offering the encoded stream across a software restart. For first-stream both processes waited through stereo PCM with the driver absent and permission unspent. The source then changed to the encoded stream.
+
+| Loading mode | Stream | Launcher entry | LG failed Start | eARC callback | Rejection to callback | Stable sample span |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Power-on | Core | 31.109 s | 18.946 s | 38.086 s | 19.140 s | 15.5 s |
+| Power-on | HD MA | 32.412 s | 18.522 s | 38.519 s | 19.996 s | 19.1 s |
+| First-stream | Core | 32.418 s | 72.300 s | 78.070 s | 5.770 s | 10.8 s |
+| First-stream | HD MA | 30.284 s | 72.973 s | 78.810 s | 5.837 s | 24.1 s |
+
+Entry, failed Start and callback use seconds since kernel boot. In power-on mode the launcher started after the stream was rejected. Entry to output took 6.976 s for core and 6.106 s for MA. During MA startup the two processes first sampled the rejected request at ages 14.057 and 14.193 s. Both would have missed the previous 14 s limit. The final preactivation check also ran after the old 18 s limit.
+
+Each trial spent one permission, loaded one driver, accepted one decoder Start and produced the matching HD status event, format setter and eARC callback. Core used event 5 at 48 kHz with two transport slots. MA used event 7 at 192 kHz with eight. The driver identity and underflow counter stayed unchanged between the two encoded samples in each row. The underflow count could increase during a format transition. No DSP reset occurred. Silent samples establish TV output timing only. Receiver lock, audibility, recurring startup and deep suspend remain separate questions.
+
+**Why the HD audit changed.** On the preliminary build the first MA request after PCM failed the renderer audit and the owner restored `TrueHD` without activating passthrough. A single allocated renderer showed `bypass-pipeline=1 pcm-bypass=0`. MA at boot had shown both flags clear. The [reader](src/device/driver/late/local/continuity.rs) now binds the extra case to a completed PCM Start and Stop on the same input and decoder within the service generation. It allows the observed intervening DEFAULT to NO_AUDIO transition. Both processes include the stop identity in the ticket and recheck the retained history. The [audit](src/device/driver/idle.rs) also requires the encoder and peer renderer to be absent, both decoders stopped and PCM bypass off. A missing PCM history cannot justify this extra path. The successful repeat reproduced the original flags. No kernel change was required.
+
+**Separate delayed core test.** Before that adjustment, a driver-free observer saw an initial rejection at 18.859 s superseded by signal loss at 31.593 s and Stop at 31.732 s. Both observers selected the later failure at 35.056 s. With the source held steady, the one-use first-stream launcher was deliberately delayed to 65.149 s. Its two samples were 30.227 and 30.395 s old. Output followed at 70.857 s, 5.709 s after launch. This tests a retained request beyond the previous limits. No assumption about minimum kernel log retention follows.
+
+**Cleanup.** Each successful run returned to PCM for quiet release and restored the original factory configuration hash. After removing the temporary package and restarting stock on HDMI 3, the active source saw its original EDID. HDMI 1 still held a different profile until it was selected once. Back on HDMI 3 all four EDIDs, both configuration databases, the menu cache and the Homebrew startup script matched baseline. No test job, supervisor or driver remained. Stock stereo PCM at 48 kHz passed.
 
 ## What starts
 

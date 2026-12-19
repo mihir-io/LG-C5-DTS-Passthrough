@@ -176,15 +176,20 @@ pub(super) fn proof(events: &[String]) -> Result<String> {
     graph_proof(&rows, None)
 }
 
-pub(super) fn rejected_proof(events: &[String], slot: usize, codec: u32) -> Result<String> {
+pub(super) fn rejected_proof(
+    events: &[String],
+    slot: usize,
+    codec: u32,
+    after_pcm: bool,
+) -> Result<String> {
     let rows = audit_rows(events)?;
-    graph_proof(&rows, Some((slot, codec)))
+    graph_proof(&rows, Some((slot, codec, after_pcm)))
 }
 
 // LG may allocate just the renderer belonging to the first open decoder.
 // Only a proven failed HDMI start can use this shape. A missing log line
 // alone is insufficient. The block table must expressly show a null peer.
-fn sole_renderer(rows: &[&str], slot: usize, codec: u32) -> Result<()> {
+fn sole_renderer(rows: &[&str], slot: usize, codec: u32, after_pcm: bool) -> Result<()> {
     check(slot < 2, "invalid renderer index")?;
     let layout = one(rows, "decoded LG layout; ")?;
     let present = |name: &str| -> Result<bool> {
@@ -224,38 +229,40 @@ fn sole_renderer(rows: &[&str], slot: usize, codec: u32) -> Result<()> {
         )?;
     }
     let render = one(rows, &format!("renderer{slot} head="))?;
-    // LG's pipeline and PCM bypass flags are separate. Both independent
-    // core rejections showed the former set. The MA trial showed it clear.
-    // The codec comes from the verified request, never from these flags.
-    let flags = match codec {
-        48 => " bypass-pipeline=1 pcm-bypass=0",
-        51 => " bypass-pipeline=0 pcm-bypass=0",
-        _ => return Err("unqualified renderer codec"),
+    // The pipeline flag can remain set for HD after PCM. PCM bypass
+    // must still be off. Check the encoder and both hardware stop flags
+    // independently of the stream identity.
+    let pipeline = render.ends_with(" bypass-pipeline=1 pcm-bypass=0");
+    let qualified = match codec {
+        48 => pipeline,
+        51 => {
+            render.ends_with(" bypass-pipeline=0 pcm-bypass=0")
+                || (after_pcm && pipeline && !present("encoder3")?)
+        }
+        _ => false,
     };
     let clock = one(rows, "clock3 ready=1 enabled=1 arc-callback=1 ")?;
     let output = one(rows, "output3 type=3 codec=0 channels=2 rate=48000 ")?;
     check(
-        render.ends_with(flags)
-            && clock.contains(" result=0 rate=48000 ")
-            && output.contains(" on=1 edge=1 "),
+        qualified && clock.contains(" result=0 rate=48000 ") && output.contains(" on=1 edge=1 "),
         "unexpected initial renderer path",
     )
 }
 
-fn graph_proof(rows: &[&str], rejected: Option<(usize, u32)>) -> Result<String> {
+fn graph_proof(rows: &[&str], rejected: Option<(usize, u32, bool)>) -> Result<String> {
     check(
-        matches!(rejected, None | Some((0 | 1, 48 | 51))),
+        matches!(rejected, None | Some((0 | 1, 48 | 51, _))),
         "invalid rejected stream",
     )?;
     for name in ["hdmi adec0 codec@", "hdmi adec1 codec@"] {
         check(stopped(one(rows, name)?), "decoder active in audit")?;
     }
-    if let Some((i, codec)) = rejected.filter(|&(s, _)| {
+    if let Some((i, codec, after_pcm)) = rejected.filter(|&(s, _, _)| {
         !rows
             .iter()
             .any(|r| r.starts_with(&format!("renderer{} ", 1 - s)))
     }) {
-        sole_renderer(rows, i, codec)?;
+        sole_renderer(rows, i, codec, after_pcm)?;
     } else {
         for name in ["renderer0 head=", "renderer1 head="] {
             one(rows, name)?;
@@ -497,13 +504,24 @@ mod tests {
                 output3 type=3 codec=0 channels=2 rate=48000 acmod=2 flag=0 on=1 edge=1 source=x port=0\n\
                 hdmi gate stock(returns 0) addr=x words=original");
             let rows: Vec<_> = report.lines().collect();
-            let ma = Some((slot, 51));
-            let core = Some((slot, 48));
+            let ma = Some((slot, 51, false));
+            let after_pcm = Some((slot, 51, true));
+            let core = Some((slot, 48, false));
             let core_report = report.replace("bypass-pipeline=0", "bypass-pipeline=1");
             let core_rows = core_report.lines().collect::<Vec<_>>();
             assert_eq!(graph_proof(&rows, ma).unwrap(), "original");
             assert_eq!(graph_proof(&core_rows, core).unwrap(), "original");
             assert!(graph_proof(&core_rows, ma).is_err());
+            assert_eq!(graph_proof(&core_rows, after_pcm).unwrap(), "original");
+            assert_eq!(graph_proof(&rows, after_pcm).unwrap(), "original");
+            for bad in [
+                core_report.replace("encoder3=0000000000000000", "encoder3=0000000000000001"),
+                core_report.replace("pcm-bypass=0", "pcm-bypass=1"),
+                core_report.replace("bypass-pipeline=1", "bypass-pipeline=2"),
+                core_report.replace("started@z=0", "started@z=1"),
+            ] {
+                assert!(graph_proof(&bad.lines().collect::<Vec<_>>(), after_pcm).is_err());
+            }
             assert!(graph_proof(
                 &core_report
                     .replace("pcm-bypass=0", "pcm-bypass=1")
@@ -512,7 +530,13 @@ mod tests {
                 core
             )
             .is_err());
-            for other in [None, core, Some((peer, 51)), Some((2, 51)), Some((slot, 0))] {
+            for other in [
+                None,
+                core,
+                Some((peer, 51, false)),
+                Some((2, 51, false)),
+                Some((slot, 0, false)),
+            ] {
                 assert!(graph_proof(&rows, other).is_err());
             }
             assert!(graph_proof(&rows[1..], ma).is_err());

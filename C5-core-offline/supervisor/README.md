@@ -2,7 +2,7 @@
 
 The [Rust launcher and independent boot guard](LAUNCHER.md) have run in [one-use C5 startup trials](LAUNCHER.md#one-use-launcher-on-the-actual-c5) on the measured eARC configuration. Both power-on and first-stream policies activated the driver. Startup timing, refusal cases and the distinction between Active Standby and a fresh boot are covered in the report. Recurring installation remains experimental.
 
-The optional [event-based startup path](LAUNCHER.md#event-based-startup-under-evaluation) was validated offline. It replaces request-age cutoffs with HDMI and decoder event checks and waits for route and output evidence. The default build retains the policy used in the hardware tests.
+The optional [event-based startup path](LAUNCHER.md#event-based-startup-under-evaluation) passed [four one-use C5 trials](LAUNCHER.md#event-based-trials-on-the-c5). It replaces request-age cutoffs with HDMI and decoder event checks and waits for route and output evidence. The default build retains the earlier timing policy.
 
 One Rust executable handles observations, audio decisions, driver control and recovery on the test C5. One [resident C driver](../resident/README.md) handles ARC, eARC and Optical. The crate forbids unsafe Rust in its own sources. That check covers neither dependencies nor the kernel or driver.
 
