@@ -1,6 +1,6 @@
 # LG C5 DTS passthrough
 
-Experimental, firmware-specific work on HDMI audio for an LG C5. The objective is DTS core over Optical or direct ARC and DTS core or DTS-HD MA over eARC. The [Rust management backend](C5-core-offline/supervisor/MANAGEMENT.md) includes an opt-in installer and startup entry validated offline. This is a development repository with no installable webOS app yet.
+Experimental, firmware-specific work on HDMI audio for an LG C5. The project has tested DTS core over Optical, ARC and eARC, and DTS-HD MA over eARC. The [webOS app](C5-core-offline/webos/README.md) has been packaged and launched on the reference C5. Automatic startup currently requires eARC. The [Rust installer](C5-core-offline/supervisor/MANAGEMENT.md) has been tested offline. Audio installation, activation and removal through the app still need hardware validation.
 
 * [Rust supervisor](C5-core-offline/supervisor/README.md) and [validation notes](C5-core-offline/supervisor/VALIDATION.md)
 * [Upstream C audio module and attribution](upstream/README.md)

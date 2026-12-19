@@ -1,4 +1,4 @@
-//! The fixed local interface for a future TV UI. Only install consumes
+//! The fixed local interface for the TV app. Only install consumes
 //! a staged pair. No operation accepts a path, command, address or image.
 use super::*;
 use std::fs::File;
@@ -6,6 +6,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 mod files;
 mod model;
+mod sound;
 mod support;
 pub(super) fn restore_installed() -> std::io::Result<()> {
     let l = Layout::system();
@@ -257,6 +258,7 @@ fn manage(args: &[String]) -> Result<Value> {
         .ok_or("missing operation")?;
     match (verb, args.len()) {
         ("support", 1) => return Ok(support::export()),
+        ("sound", 2) => return sound::command(&args[1]),
         ("check", 1) => {
             let r = preflight();
             return Ok(
@@ -363,6 +365,9 @@ mod tests {
             vec!["run"],
             vec!["install", "extra"],
             vec!["support", "/tmp/name"],
+            vec!["sound"],
+            vec!["sound", "read", "extra"],
+            vec!["sound", "volume"],
             vec!["uninstall", "force"],
             vec!["enable"],
             vec!["shell"],

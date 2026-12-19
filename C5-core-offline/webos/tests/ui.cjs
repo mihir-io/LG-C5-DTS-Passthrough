@@ -1,0 +1,246 @@
+// Exercise the UI actually extracted from the IPK. No service or TV is contacted.
+'use strict';
+const {chromium}=require('playwright');
+const path=require('node:path');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const mock=require('./fixture.cjs');
+const jsQR=require('jsqr');
+const ui=path.resolve(fs.readFileSync('build/test-app-path','utf8').trim(),'index.html');
+const qt=k=>'[data-key="'+k+'"]';
+(async()=>{
+  let page,checks=0;
+  const errors=[];
+  const browser=await chromium.launch();
+  const eq=(a,b,msg)=>{assert.deepEqual(a,b,msg);checks++;};
+  async function checkLayout() {
+    const problems=await page.evaluate(()=>{
+      const bad=[];
+      for(const el of document.querySelectorAll('.dialog, .hero, .row, h1, h2, button,.datum,.hero .actions,.hero p, img,canvas')){
+        const r=el.getBoundingClientRect();
+        if(r.right>innerWidth+.5||r.left<-.5||r.top<-.5||r.bottom>innerHeight+.5 ||
+          (el.scrollWidth>el.clientWidth+2 && !el.classList.contains('actions')) || (el.tagName==='IMG'&&!el.naturalWidth))bad.push([el.className,el.textContent.slice(0,19),r.bottom]);
+      }
+      const text=document.querySelector('.hero p'),button=document.querySelector('.hero button');
+      if(button && (button.offsetHeight<70 || (button.getBoundingClientRect().top-text.getBoundingClientRect().bottom)<-1))
+        bad.push('crowded '+document.querySelector('h1').textContent);
+      return bad;
+    });
+    eq(problems,[],'Content clipped');
+  }
+  async function start(setup={},width=1920,simulate=true) {
+    if(page)await page.close();
+    page=await browser.newPage({viewport:{width,height:width*9/16}});
+    page.setDefaultTimeout(4200);
+    page.on('pageerror',e=>errors.push(e.message));
+    page.on('request',r=>{if(!r.url().startsWith('file:')) errors.push('network request');});
+    page.on('console',m=>{if(m.type()==='error') errors.push(m.text());});
+    if(simulate)await page.addInitScript(mock,setup);
+    await page.emulateMedia({reducedMotion:'reduce'});
+    await page.goto('file://'+ui);
+    await page.waitForSelector('.hero button');
+    await page.evaluate(()=>document.fonts.ready);
+    await checkLayout();
+  }
+  async function checkBrand() {
+    const shot=await page.screenshot();
+    const m=await page.evaluate(async png=>{
+      const img=new Image();
+      img.src='data:image/png;base64,'+png;
+      await img.decode();
+      const canvas=document.createElement('canvas');
+      canvas.width=img.width;canvas.height=img.height;
+      const ctx=canvas.getContext('2d');
+      ctx.drawImage(img,0,0);
+      const logo=document.querySelector('.brand img').getBoundingClientRect();
+      const scale=innerWidth/1920;
+      const bottom=(left,width)=>{
+        const h=Math.ceil(90*scale), w=Math.floor(width);
+        const pixels=ctx.getImageData(Math.round(left),Math.round(58*scale),w,h).data;
+        for(let y=h-1;y>=0;y--)
+          for(let x=0;x<w;x++)if(pixels[4*(w*y+x)]>135)return y;
+        return -1;
+      };
+      // The P has a straight stem on the baseline. The g has a descender.
+      return [innerWidth,bottom(logo.left,logo.width),bottom(logo.right+20*scale,32*scale)];
+    },shot.toString('base64'));
+    console.log('Header at '+m[0]+'px, mark and P last ink rows',m.slice(1));
+    eq(m[1]>0&&m[2]>0&&Math.abs(m[1]-m[2])<=1,true,'Header baseline');
+  }
+  const keys=async(...ks)=>{for(const k of ks)await page.keyboard.press(k);};
+  const current=()=>page.evaluate(()=>document.activeElement.dataset.key);
+  const click=async id=>{await page.locator(qt(id)).click();};
+  const calls=()=>page.evaluate(()=>window.fixture.requested);
+  const title=async t=>{await page.waitForFunction(t=>document.querySelector('#title')?.textContent===t,t);await checkLayout();};
+  const heading=async t=>{await page.waitForFunction(t=>document.querySelector('h1')?.textContent===t,t);await checkLayout();};
+  const back=()=>page.evaluate(()=>document.dispatchEvent(new KeyboardEvent('keydown',{keyCode:461,bubbles:true})));
+  const idle=()=>page.waitForFunction(()=>!document.querySelector('#modal .dialog'));
+  try {
+    await start();
+    eq(await current(),'install');
+    const metadata=require(path.join(path.dirname(ui),'appinfo.json'));
+    eq(metadata.vendor,'@mihir-io');
+    eq(await page.locator('.about .muted').innerText(),'v'+metadata.version);
+    const formats=async()=>{
+      await checkBrand();
+      eq(await page.locator('.hero p').innerText(),'Pass DTS core over eARC, ARC or Optical.\nDTS-HD Master Audio requires eARC.');
+      eq(await page.locator(qt('formats')+' .value').innerText(),'eARC / ARC / Optical');
+      await click('formats');await title('Audio outputs');
+      const list=await page.locator('.dialog .datum').evaluateAll(rows=>rows.map(el=>[...el.children].map(item=>item.textContent)));
+      eq(list.slice(0,3),[['HDMI eARC','DTS core and DTS-HD Master Audio'],['HDMI ARC','DTS core only'],['Optical','DTS core only']]);
+      eq((await page.locator('.dialog').innerText()).includes('Automatic startup in this version requires an eARC connection.'),true);
+      await back();await idle();
+    };
+    await formats();
+    await keys('ArrowUp','ArrowUp');eq(await current(),'install');
+    await keys('Enter');
+    await title('Install audio software?');
+    eq(await current(),'option0');
+    await back(); eq(await current(),'install');
+    eq((await calls()).includes('install'),false);
+    await keys('ArrowLeft','ArrowDown','ArrowRight','ArrowDown','Enter');
+    eq(await current(),'firstStream');
+    eq(await page.getAttribute(qt('firstStream'),'aria-checked'),'true');
+    await keys('ArrowLeft','ArrowUp','ArrowRight','Enter','ArrowRight','Enter');
+    await title('Installation complete');
+    eq((await calls()).includes('firstStream'),false);
+    await keys('ArrowRight','Enter');await title('Enable DTS?');
+    await keys('ArrowRight','Enter');await idle();await heading('DTS is enabled');
+    eq((await calls()).includes('firstStream'),true);
+    await click('nav-startup');await click('powerOn');await title('Change startup mode?');
+    await click('option1');await idle();
+    eq((await calls()).filter(c=>['powerOn','disable','firstStream'].includes(c)),['firstStream','disable','powerOn']);
+    await click('nav-manage'); await checkLayout();
+    await click('receipt');await title('Installation receipt');
+    eq((await page.locator('.dialog').innerText()).includes('TrueHD'),true);
+    await click('option1');await checkLayout();await click('option2');await checkLayout();await back();
+    await click('disable');await title('Restore HDMI setting?');await click('option1');await idle();
+    eq(await page.evaluate(()=>fixture.state),'disabled');
+    await click('uninstall');await title('Restore TV and uninstall?');await click('option1');
+    await title('Audio software removed');await back();await click('nav-overview');await heading('Ready to install');
+    console.log('Remote install, cancel, both modes, mode switch, receipt, restore and removal passed');
+    await start({state:'loaded',mode:'first-stream',sameRelease:false,wait:1},1280);
+    await heading('Restore the TV');eq((await calls()).includes('check'),false);
+    await click('uninstall');await title('Restore TV and uninstall?');await click('option1');
+    await title('Waiting for audio to stop');
+    await title('Audio software removed');
+    eq((await calls()).filter(c=>c==='uninstall').length,2);
+    await start({state:'spent',mode:'power-on',fail:'uninstall'});
+    await click('nav-manage');await click('uninstall');await title('Restore TV and uninstall?');
+    await click('option1');await title('Couldn’t finish');
+    eq((await calls()).filter(c=>['install','firstStream','powerOn'].includes(c)).length,0);
+    await start({root:false});await heading('Allow TV access');
+    eq((await calls()).includes('elevateService'),false);
+    await click('permission');await title('Allow TV access?');await click('option1');await idle();
+    await heading('Ready to install');eq((await calls()).includes('install'),false);
+    console.log('Prior installation, quiet retry, restore failure and access consent passed');
+    await start({blocked:true});await heading('Setup unavailable');
+    eq(await page.locator(qt('install')).count(),0);
+    await click('nav-diagnostics');await click('trace');await title('Start verbose logging?');
+    await click('option1');await idle();eq(await page.getAttribute(qt('trace'),'aria-checked'),'true');
+    await click('events');await title('Event history');
+    await click('option1');await title('Clear event history?');await click('option1');await idle();
+    eq(await page.getAttribute(qt('trace'),'aria-checked'),'false');
+    await click('report');await title('Support report');
+    await click('option1');await title('Report details');await checkLayout();await back();
+    await click('option2');await page.waitForSelector('#qr');await checkLayout();
+    const snippets=[];
+    for(let i=0;i<4;i++){
+      const pixels=await page.evaluate(()=>{
+        const el=document.querySelector('#qr'),size=el.width;
+        const b=el.getContext('2d').getImageData(0,0,size,size).data;
+        let string='';
+        for(let i=0;i<b.length;i+=4)string+=b[i]===255?'1':'0';
+        return {size,string};
+      });
+      const b=new Uint8ClampedArray(pixels.size**2*4);
+      for(let i=0;i<pixels.string.length;i++){b.fill(pixels.string[i]==='1'?255:0,i*4,i*4+3);b[i*4+3]=255;}
+      const decoded=jsQR(b,pixels.size,pixels.size);
+      assert(decoded,'undecodable QR');
+      snippets.push(decoded.data.replace(/^C5 \d+\/\d+\n/,''));
+      const next=page.getByRole('button',{name:'Next',exact:true});
+      if(!await next.count()) break;
+      await next.click();await checkLayout();
+    }
+    const qr=JSON.parse(snippets.join(''));
+    eq(qr.files.length,14); eq(qr.schema,'c5-qr-v1');
+    eq(Buffer.from(qr.files[1][2],'base64').toString('hex'),qr.supervisorSha256);
+    eq(/serialNumber|macAddress|\/usr\/lib|https?:/.test(JSON.stringify(qr)),false);
+    console.log('Opt-in trace and full QR report decoded, '+snippets.length+' code(s)');
+    await back();await back();await click('nav-about');await checkLayout();
+    for(const [k,t] of [['privacy','Privacy and storage'],['credits','Software credits'],['formats','Audio outputs']]){
+      await click(k);await title(t);
+      if(k==='credits'){
+        const copy=await page.locator('.dialog').innerText();
+        for(const handle of ['@mihir-io','@josippapez','@rorygallagher2024','@dakenf','@Mokto','@webosbrew','@rsms','@kazuhikoarase','@simple-icons'])
+          eq(copy.includes(handle),true);
+        eq(copy.includes(metadata.version),true);
+        const publisher=metadata.vendor.slice(1);
+        eq(copy.toLowerCase().replaceAll(publisher,'').includes(publisher.split('-')[0]),false);
+      }
+      await back();
+    }
+    await start({state:'loaded',mode:'power-on'},1280);
+    await formats();
+    await click('nav-about');await click('credits');await title('Software credits');
+    for(const setup of [{filesMatch:false,state:'disabled'},{state:'disabling',mode:'first-stream'},
+      {state:'armed',mode:'first-stream'},{state:'waiting',mode:'first-stream'},{state:'recovery_required',mode:'power-on'},
+      {state:'starting_or_releasing',mode:'power-on'},{state:'loaded',mode:'first-stream'},{state:'disabled'}])
+      await start(setup,1280);
+    await start({settings:{soundOutputDigital:'auto',soundOutput:'tv_speaker',eArcSupport:'off',inputAudioFormatHDMI4:'pcm'}});
+    const checklist=async()=>{await page.waitForSelector('.checklist .setting');await title('TV sound checklist');};
+    const writes=()=>page.evaluate(()=>fixture.writes);
+    await click('nav-diagnostics');await checkLayout();
+    await click('soundChecklist');await checklist();
+    eq(await current(),'sound-0');
+    eq(await page.locator('.setting.matched').count(),3);
+    await keys('ArrowDown','Enter');await title('Digital Sound Output');
+    eq(await current(),'option0');
+    await back();eq(await current(),'sound-1');eq(await writes(),[]);
+    await keys('Enter','ArrowRight','Enter');await checklist();
+    eq(await current(),'sound-1');eq(await writes(),[['soundOutputDigital','passThrough']]);
+    for(const [idx,name] of [[0,'Sound Out'],[2,'eARC Support'],[6,'HDMI 4 input format']]){
+      await click('sound-'+idx);await title(name);await click('option1');await checklist();
+    }
+    eq(await writes(),[['soundOutputDigital','passThrough'],['soundOutput','external_arc'],['eArcSupport','on'],['inputAudioFormatHDMI4','bitstream']]);
+    eq(await page.locator('.setting.matched').count(),7);
+    eq(await page.locator('.receiver').innerText(),'eARC connected  ·  HDMI 2'.replaceAll('  ',' '));
+    await click('sound-3');await title('HDMI 1 input format');
+    await page.evaluate(()=>fixture.settings.inputAudioFormatHDMI3='pcm');
+    await click('option1');await checklist();
+    eq((await writes()).length,4);
+    eq((await page.locator('.checklist p').innerText()).includes('Settings changed'),true);
+    await page.evaluate(()=>{fixture.settings.inputAudioFormatHDMI1=null;});
+    await click('option0');await checklist();
+    await click('sound-3');await title('HDMI 1 input format');eq(await page.locator('.dialog .pill').count(),1);await back();
+    await page.evaluate(()=>fixture.ignoreChange=true);
+    await click('sound-1');await title('Digital Sound Output');await click('option1');await title('Change unconfirmed');
+    await click('option1');await checklist();eq((await writes()).length,5);
+    await back();eq(await current(),'soundChecklist');
+    await start({},1280);await click('nav-diagnostics');await click('soundChecklist');await checklist();
+    for(let i=3;i<=6;i++){
+      for(const v of ['pcm','bitstream']){
+        await click('sound-'+i);await click('option1');await checklist();
+        eq((await writes()).at(-1),['inputAudioFormatHDMI'+(i-2),v]);
+      }
+    }
+    await click('sound-0');await title('Sound Out');await click('option1');await checklist();
+    eq((await writes()).at(-1),['soundOutput','external_optical']);
+    eq(await page.locator('.receiver').innerText(),'HDMI return unconfirmed');
+    await click('sound-0');await click('option2');await checklist();eq((await writes()).at(-1),['soundOutput','tv_speaker']);
+    await click('sound-1');await click('option2');await checklist();eq((await writes()).at(-1),['soundOutputDigital','pcm']);
+    await click('sound-2');await click('option1');await checklist();eq((await writes()).at(-1),['eArcSupport','off']);
+    for(const setup of [{root:false},{blocked:true}]){
+      await start(setup);await click('nav-diagnostics');await click('soundChecklist');
+      await title(setup.blocked?'Check required':'Access required');eq((await calls()).includes('soundRead'),false);eq(await writes(),[]);
+    }
+    console.log('TV checklist layout, all four HDMI inputs, cancellation, stale values and readback checks passed');
+    await start({},1920,false);await heading('Service unavailable');
+    eq(errors,[]);
+    console.log(checks+' assertions passed on the packaged UI');
+  } catch(e) {
+    console.error('errors',errors.slice(-5));
+    if(page)console.error((await page.locator('body').innerText()).slice(-600));
+    throw e;
+  } finally {await browser.close();}
+})().catch(e=>{console.error(e);process.exitCode=1;});

@@ -189,7 +189,7 @@ The app uses the [management operations](MANAGEMENT.md#local-service-contract). 
 | `--c5-launch-disable` | Latch a veto. Restore the owned field immediately if idle or defer to the owner. |
 | `--c5-launch-retire` | With the veto set and ownership verified, complete model rollback and clear the receipt before changing modes or removing the package. |
 
-The owner entry point is internal. There is no app preference UI yet. Updating an installed binary changes the receipt identity. Complete retirement with the known build before replacing it.
+The owner entry point is internal. The [webOS app](../webos/README.md) offers both policies under Startup. Updating an installed controller changes the receipt identity. Complete retirement with the known build before replacing the controller.
 
 ## Offline validation
 

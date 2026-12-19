@@ -1,0 +1,12 @@
+{
+  "id": "io.mihir.c5dts.service",
+  "description": "Local HDMI audio management",
+  "engine": "native",
+  "executable": "c5-audio-service",
+  "services": [
+    {
+      "name": "io.mihir.c5dts.service",
+      "description": "Request a verified C5 supervisor operation"
+    }
+  ]
+}

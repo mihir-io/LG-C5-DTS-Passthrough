@@ -98,6 +98,7 @@ pub(super) fn luna(op: &str, params: Value) -> Result<Value> {
         "model" => "service.config/getConfigs",
         "front" => "applicationManager/getForegroundAppInfo",
         "menu" => "settingsservice/getSystemSettings",
+        "choices" => "settingsservice/getSystemSettingValues",
         "publish" => "service.eim/updateEdid",
         "model_set" => "service.config/setConfigs",
         "input" => "applicationManager/launch",
@@ -350,6 +351,7 @@ pub(super) fn foreground() -> Result<String> {
         "com.webos.app.hdmi3" => "3",
         "com.webos.app.hdmi4" => "4",
         "com.webos.app.home" => "home",
+        "io.mihir.c5dts" => "manager",
         "" => "transition",
         _ => "other",
     }

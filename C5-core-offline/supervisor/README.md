@@ -2,7 +2,7 @@
 
 The [Rust launcher and independent boot guard](LAUNCHER.md) passed [two consecutive C5 boots per policy](LAUNCHER.md#recurring-startup-after-a-clean-stop) and [automatic release and reload in Active Standby](LAUNCHER.md#automatic-shutdown-and-wake) on the measured eARC setup. Power-on recovered DTS core and first-stream recovered DTS-HD MA. The tests used temporary startup jobs. A permanent installation, deep suspend and a full overnight cycle with automatic renewal remain untested.
 
-The [event-based startup path](LAUNCHER.md#event-based-startup-under-evaluation) is now the default. The [management backend](MANAGEMENT.md) adds explicit installation, the two loading modes, an installation receipt, a one-key restore, removal after a package reinstall and opt-in RAM diagnostics. The management changes have only run in offline tests. No TV app or installable IPK is included.
+The [event-based startup path](LAUNCHER.md#event-based-startup-under-evaluation) is now the default. The [management backend](MANAGEMENT.md) adds explicit installation, the two loading modes, an installation receipt, a one-key restore, removal after a package reinstall and opt-in RAM diagnostics. The [webOS app and native service](../webos/README.md) have been packaged and launched on the reference TV. Audio installation through the app still needs a hardware trial.
 
 One Rust executable handles observations, audio decisions, driver control and recovery on the test C5. One [resident C driver](../resident/README.md) handles ARC, eARC and Optical. The crate forbids unsafe Rust in its own sources. That check covers neither dependencies nor the kernel or driver.
 

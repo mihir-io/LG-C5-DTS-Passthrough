@@ -1,0 +1,15 @@
+{
+  "id": "io.mihir.c5dts",
+  "version": "0.1.2",
+  "vendor": "@mihir-io",
+  "type": "web",
+  "title": "DTS Passthrough",
+  "main": "index.html",
+  "icon": "icon.png",
+  "largeIcon": "large.png",
+  "iconColor": "#191922",
+  "bgColor": "#101116",
+  "resolution": "1920x1080",
+  "requiredACG": ["systemconfig.query"],
+  "disableBackHistoryAPI": true
+}

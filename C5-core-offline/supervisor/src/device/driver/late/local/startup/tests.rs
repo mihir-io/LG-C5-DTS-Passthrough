@@ -1,4 +1,22 @@
 use super::*;
+
+#[test]
+fn manager_only_accepts_silent_release_with_existing_owner() {
+    assert_eq!(quiet_port("manager", true, 37), Ok((1, false)));
+    assert!(quiet_port("manager", true, 0).is_err());
+    for owner in [0, 37] {
+        assert!(quiet_port("manager", false, owner).is_err());
+        for release in [true, false] {
+            for name in ["", "transition", "other", "manager2", "0", "5"] {
+                assert!(quiet_port(name, release, owner).is_err());
+            }
+            assert_eq!(quiet_port("home", release, owner), Ok((1, false)));
+            for i in 1..=4 {
+                assert_eq!(quiet_port(&i.to_string(), release, owner), Ok((i, true)));
+            }
+        }
+    }
+}
 #[cfg(feature = "event-startup")]
 #[test]
 fn older_request_survives_polling_but_not_a_real_stream_boundary() {

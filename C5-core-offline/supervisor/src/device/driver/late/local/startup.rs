@@ -75,18 +75,27 @@ struct Quiet {
     first: String,
 }
 
+// The management UI can ask an existing owner to retire. It is never a
+// candidate for insertion or for a PCM route. As on Home, the placeholder
+// port reads the shared decoder graph and EDID only.
+fn quiet_port(front: &str, release: bool, id: u64) -> Result<(usize, bool)> {
+    match front {
+        "home" => Ok((1, false)),
+        "manager" if release && id != 0 => Ok((1, false)),
+        "1" | "2" | "3" | "4" => Ok(((front.as_bytes()[0] - b'0') as usize, true)),
+        _ => Err("no stable foreground"),
+    }
+}
 fn read_quiet(id: u64) -> Result<Quiet> {
+    quiet_sample(id, false)
+}
+fn release_sample(id: u64) -> Result<Quiet> {
+    check(id != 0, "missing owner for release")?;
+    quiet_sample(id, true)
+}
+fn quiet_sample(id: u64, release: bool) -> Result<Quiet> {
     let front = foreground()?;
-    // Home has no source. Frame::read still needs a valid EDID index to
-    // sample the shared decoder graph. Never attribute PCM to that index.
-    let port = match front.as_str() {
-        "home" => 1,
-        p => p
-            .parse::<usize>()
-            .ok()
-            .filter(|i| (1..=4).contains(i))
-            .ok_or("no stable foreground")?,
-    };
+    let (port, hdmi) = quiet_port(&front, release, id)?;
     let f = Frame::read(port)?;
     let state = idle_state(&f, port).ok_or("active decoder")?;
     check(
@@ -94,8 +103,7 @@ fn read_quiet(id: u64) -> Result<Quiet> {
             && foreground()? == front
             && match state {
                 Idle::Pcm(slot) => {
-                    front != "home"
-                        && slot < 2
+                    hdmi && slot < 2
                         && f.hdmi[3] == "48000"
                         && f.outputs.3[1..] == ["1", "2"]
                         && f.decoders[slot][4] == "2"
@@ -325,12 +333,12 @@ fn quiet_release(id: u64) -> Result<()> {
     let mut since = standby::awake();
     for _ in 0..60 {
         check(owner()? == id, "driver replaced at release")?;
-        let sample = read_quiet(id).and_then(|q| Ok((q, counters()?))).ok();
+        let sample = release_sample(id).and_then(|q| Ok((q, counters()?))).ok();
         if sample.is_none() || last != sample {
             since = standby::awake();
         } else if standby::awake().saturating_sub(since) >= 2_100_000
             && active().is_ok()
-            && Some((read_quiet(id)?, counters()?)) == sample
+            && Some((release_sample(id)?, counters()?)) == sample
         {
             return Ok(());
         }
@@ -452,7 +460,7 @@ impl Backend for Tv {
         cfg!(feature = "event-startup") && self.shutdown.observe(id)
     }
     fn can_release(&self, id: u64) -> bool {
-        active().is_ok() && read_quiet(id).is_ok()
+        active().is_ok() && release_sample(id).is_ok()
     }
     fn released(&self) -> Result<()> {
         check(owner()? == 0 && absent()?, "unconfirmed release")?;

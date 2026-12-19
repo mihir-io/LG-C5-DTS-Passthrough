@@ -1,0 +1,49 @@
+DTS Passthrough is an independent experimental project.
+Product and technology names belong to their respective owners.
+DTS logo via Simple Icons 16.0.0
+https://github.com/simple-icons/simple-icons/blob/16.0.0/icons/dts.svg
+https://github.com/simple-icons/simple-icons/blob/16.0.0/LICENSE.md
+DTS is a trademark of its owner. This project is not sponsored or endorsed by DTS or LG.
+
+DTS Passthrough by @mihir-io
+https://github.com/mihir-io/LG-C5-DTS-Passthrough
+Audio driver port by @josippapez
+https://github.com/josippapez/dts_restore_plus/tree/4b9600967c06296179ea2e01d4531a0b77dd633c/webos25/kmod
+The eARC route comes from Glasshouse. The HDMI input route comes from lg-g5-dts.
+https://github.com/rorygallagher2024/glasshouse
+https://github.com/dakenf/lg-g5-dts
+See the upstream NOTICE alongside the license for the full attribution.
+
+App references and tooling
+https://github.com/Mokto/tvlauncher
+https://github.com/webosbrew/webos-homebrew-channel
+https://github.com/webosbrew/native-toolchain
+https://github.com/webosbrew/home-chooser
+
+Audio module based on josippapez/dts_restore_plus, licensed under GPL version 2.
+Source and modifications
+https://github.com/mihir-io/LG-C5-DTS-Passthrough/tree/codex/c5-rust/upstream
+https://github.com/mihir-io/LG-C5-DTS-Passthrough/tree/codex/c5-rust/C5-core-offline/resident
+See GPL-2.0.txt. Inter is distributed under the SIL Open Font License in Inter.txt.
+
+QR Code Generator for JavaScript
+Copyright (c) 2009 Kazuhiko Arase
+The word 'QR Code' is a registered trademark of DENSO WAVE INCORPORATED.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.

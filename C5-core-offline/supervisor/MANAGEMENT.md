@@ -1,6 +1,6 @@
 # Managing DTS passthrough on a C5
 
-**Offline development build.** The [Rust backend](src/device/launcher/app.rs) implements setup, both loading policies, diagnosis and removal. The TV interface, its restricted local service bridge and the installable webOS package are still to come. Earlier [hardware trials](LAUNCHER.md) used temporary jobs. They do not qualify this installer for unattended use.
+**Development package.** The [webOS app and native service](../webos/README.md) reached **Ready to install** on the reference TV. The [Rust backend](src/device/launcher/app.rs) implements setup, both loading policies, diagnosis and removal. Audio installation and removal through the app have only been tested offline. Earlier [hardware trials](LAUNCHER.md) used temporary jobs.
 
 ## The uninstall guarantee to test on hardware
 
@@ -61,12 +61,14 @@ The manifest is evidence of what the installer created. Cleanup reconstructs the
 
 ## Local service contract
 
-The future service must authorize callers and map controls to a fixed set of operations. Never pass through arbitrary arguments. Each command below follows `c5-supervisor --c5-app`. The service must handle errors, parse the JSON result and recheck state after asynchronous actions. The internal worker command and engineering commands are private.
+The [local service](../webos/service/bridge.c) checks the application identity and maps an empty request to one of the [defined operations](../webos/service/operations.h). The app checks the JSON response and refreshes state after changes. Each operation below follows `c5-supervisor --c5-app`. The service does not expose the internal worker or engineering commands.
 
 | Action | Operation | Explanation for the viewer |
 | --- | --- | --- |
 | Status | `status` | Show whether a previous installation exists, its loading mode, the observed input family when available and whether the driver is present. A loaded driver alone cannot confirm receiver playback. |
 | Review changes | `receipt` | Show the original HDMI setting, managed files, activation state and whether the files still match. |
+| TV sound checklist | `sound read` | Display the current Sound Out, Digital Sound Output, eARC setting, four HDMI input formats and separately observed return link. |
+| Change a preference | `sound` with one [fixed action](src/device/launcher/app/sound.rs) | After explicit confirmation, set one available LG sound preference and verify two matching readings. The app cannot choose arbitrary keys or values. These user choices persist independently of the installation receipt. |
 | Check compatibility | `check` | Check eligibility for a fresh installation. Missing observations prevent approval. Deployment also checks the storage layout and release files. |
 | Install | `install` | Save the original setting and install the controller and driver in a disabled state. An existing installation returns its status without updating it. |
 | Load at power-on | `enable power-on` | Save the DTS profile and load when the audio path is ready. This can shorten silence at the beginning of a movie. |
@@ -80,13 +82,13 @@ The installer requires a trusted, private staged pair. Only the verified install
 
 ### First app screen
 
-Design for the TV remote first. Use a high-contrast LG-style settings page with a clearly focused row, readable state at the top, a short explanation next to each choice and one primary action. Keep **Restore TV and uninstall** available from an existing installation even when fresh setup would fail. Show the exact original value on the confirmation screen. Restore focus after closing a dialog. Explain unavailable options in place. On an unsupported TV, offer a preview of the support report and a way to leave without changing anything. This is the interaction specification for the upcoming interface.
+Overview shows the next available action. It explains the access request before contacting Homebrew Channel. An update may require that permission again. For an existing installation, Manage offers **Restore TV and uninstall** even when fresh setup would fail. The confirmation displays the original HDMI value. An unsupported TV can preview a report without installing audio software.
 
 ## Compatibility and support reports
 
 The [device check](src/device/launcher/app/support.rs) requests the model, firmware and SDK versions using LG's [TV Device Information API](https://webostv.developer.lge.com/develop/references/tv-device-information). The initial profile expects `OLED77C5PUA` or its measured full identifier and firmware `33.31.69`. A model label alone cannot authorize setup. The code also checks the exact kernel release `5.4.268-329.ptl4tv.5`, kernel build ID, audio timeout, temporary storage, module policy when available, [eight reference module hashes](src/device/driver.rs), configuration preimages and absence of the custom driver. Load-time checks still apply. The automatic path currently qualifies the measured eARC setup. Separate ARC and Optical playback trials do not establish automatic activation on those routes.
 
-The optional `c5-support-v1` report is generated on demand, including when installation is unavailable. It returns JSON to its caller. It writes no export file and uploads nothing. The future UI should show the report and ask before saving or sharing.
+The optional `c5-support-v1` report is generated on demand, including when installation is unavailable. The app shows selected details and encodes the derived fields as compact JSON in a QR code. It writes no export file and uploads nothing.
 
 | Included | Omitted |
 | --- | --- |
@@ -102,7 +104,7 @@ The [diagnostic recorder](src/device/launcher/trace.rs) is off by default. The o
 
 Setup, activation, permission transitions and verified restoration require durable writes. Idle polling does not append a flash log. The supervisor uses live decoder state and driver counters while waiting for output, then verifies the matching LG callback. It still uses kernel history to distinguish a current rejection from an older stream and to verify parts of recovery.
 
-## Validation of this backend
+## Validation before app integration
 
 | Offline check | Result |
 | --- | --- |
@@ -114,4 +116,8 @@ Setup, activation, permission transitions and verified restoration require durab
 
 The ARMv7 supervisor was 1,580,900 bytes with SHA-256 `7909b9a57646e4b1ac4273cbcf2b44ddd38eb5c967f04c50d7d8babbbf3ede90`. The C driver was unchanged. Only source and documentation are distributed here.
 
-**Before deployment** verify the actual reported identity, Homebrew launch context and filesystem permissions on the target. Test one complete disabled install and removal before enabling audio. Then check both loading modes, clean standby and cold boot, package removal and reinstall, verified one-key rollback, and each HDMI input's cached capabilities. No persistent setup or Homebrew uninstall was exercised on a TV for this release.
+## App integration checks
+
+The package adds one regression test for release while this app is in the foreground. Startup requires its original checks. Release requires an existing owner, idle decoders, no HDMI audio clock, a stable foreground and unchanged counters. Three additional tests cover the sound menu, bounded changes and failures. The current build passed 188 native tests and 186 on emulated ARMv7, plus seven example tests on each. The 19 recorded sessions and 34 fault cases retained the prior decisions. The new ARMv7 supervisor SHA-256 is `06aaa8656d3d628953795eb32bd351483e770a9f834e220489d776470253e1a7`.
+
+On the C5, webOS installed and launched the app. After the user granted service access, the app reached the compatibility result. The [package notes](../webos/README.md) distinguish this milestone from the remaining audio installation tests. Exercise a disabled install and removal before enabling audio. Then check both policies, standby, cold boot, package removal and reinstall, one-key rollback and each input's cached capabilities.

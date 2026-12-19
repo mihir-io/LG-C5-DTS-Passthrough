@@ -1,0 +1,75 @@
+# DTS Passthrough for webOS
+
+Version 0.1.2 is an experimental control app for a specific LG C5 build. **DTS core** passed HDMI playback tests over eARC, ARC and Optical. **DTS-HD Master Audio** requires eARC. Automatic startup in this build requires eARC. For ARC or Optical the source must send a DTS core stream. The earlier HDMI information-panel experiment is separate. See the [controller checks and recovery contract](../supervisor/MANAGEMENT.md).
+
+## What changes on the TV
+
+Installing the IPK puts the web app, its native service and two inactive payload files on the TV. Opening it starts a local permission check. The included module does not load on app launch. This build requires a compatible Homebrew Channel installation for administration. The C5 started the replacement service without administrator access after a package update. Review the prompt again if webOS asks for permission.
+
+| Screen or action | Result |
+| --- | --- |
+| Overview → Review access | Explains the administrator permission. Confirming requests it from [Homebrew Channel](https://github.com/webosbrew/webos-homebrew-channel/blob/v0.8.0/services/service.ts#L810-L834) for this package's service. |
+| Ready to install | No previous audio installation was found and setup checks passed. This says nothing about active playback. |
+| Install | Saves the original HDMI model setting in a receipt, places a disabled supervisor and driver under the Homebrew data directory and adds the guarded startup entry. |
+| Startup → At power on | The default. After enablement, load when the HDMI audio path is ready. |
+| Startup → First DTS stream | Wait for the first eligible DTS stream. Initial audio may be delayed. The driver then remains available for later tracks in that session. |
+| Enable DTS | Saves the selected policy, requests `TrueHD+dts` and permits startup. A request can be pending while the driver waits for a usable route. |
+| Disable DTS | Requests safe release and restores the value saved at installation. The files and receipt remain for later use. |
+| Manage → Restore TV and uninstall | Restores the saved value even if that field changed again. Removes verified audio files and the startup entry after release and verification. Remove the app package last. |
+
+Use the directional pad and OK, or point and click. Back dismisses a dialog before leaving its page. If release is pending, stop playback and let the app retry. On an error, keep the receipt and review the status. If the app was already deleted, reinstall a matching package and use **Manage** to restore the TV. The app queries the installation record before considering new setup. There is no verified automatic teardown callback from the package manager.
+
+## How requests reach the controller
+
+The web app sends a fixed operation with an empty object via webOS Luna Service 2. The [C service](service/bridge.c) checks the bus-supplied application ID and [operation list](service/operations.h). It checks the release hashes and runs one controller request at a time. Only the permission probe, unprivileged service restart request and support report are available before administrator authorization. The [Rust controller](../supervisor/src/device/launcher/app.rs) owns installation, state transitions, compatibility, release and removal. The native service exits after about a minute without requests. It is separate from the audio supervisor.
+
+The app can remain on screen during removal. Earlier code treated it like any unknown foreground app and could wait indefinitely. The controller now recognizes this exact app ID for release by an existing owner. It still checks for silent HDMI, idle decoders, stable counters and ownership. This exception cannot authorize loading from the app.
+
+## Diagnostics and privacy
+
+Open **Diagnostics → TV sound checklist** to compare saved settings with the eARC configuration. The connection badge comes from LG’s audio return controller. It is separate from the eARC toggle. A connected link does not prove that a particular format is playing.
+
+| TV control | Recommended value | Scope |
+| --- | --- | --- |
+| Sound Out | HDMI (ARC) Device | Select the receiver output. Optical and TV Speaker are available as alternatives. |
+| Digital Sound Output | Pass Through | Avoid conversion to another digital format. Auto and PCM are alternative preferences. |
+| eARC Support | On | Required for the automatic eARC path. |
+| HDMI input audio format | Bitstream | Choose this for each source that sends DTS. HDMI 1–4 are independent. A return port's input setting only applies when it is used as an input. |
+
+Select a row, review the new value and confirm. Sound can pause or move to a different speaker. The app sends only one fixed LG preference per action. The controller checks the option is active and visible, checks for a changed menu and verifies the resulting setting twice. An unconfirmed change requires a refresh. Opening the checklist and selecting Cancel are read-only. These choices are ordinary TV preferences and remain after removing the app. They are separate from the managed `edidType` restoration.
+
+Verbose logging is off by default. It records named events and elapsed times in RAM for up to 15 minutes or 16 KiB. Clear it in Diagnostics. Setup and activation state still require durable writes.
+
+The optional report is generated locally. The viewer can review the fields and scan a QR code containing text. There is no automatic upload. It includes build information, interface availability and derived fingerprints of reference modules and audio libraries. It omits firmware contents, kernels, raw logs, network identifiers, serial numbers and EDID bytes. The report can identify a known build or narrow down differences. It cannot establish compatibility with a new binary on its own.
+
+[Report encoding](ui/report.js) uses JSON schema `c5-qr-v1`. For multiple parts, preserve their order, remove the first line of each part and concatenate the remaining text without separators. Read file records with the included column names. Each recorded file digest uses Base64 of the SHA-256 bytes. A short row means the file was absent or could not be fingerprinted.
+
+## Build on Linux
+
+Use a clean checkout and a separate build machine. No SDK belongs on the TV. The repository contains the application source and tests. It omits the compiled pair, IPK, private recordings and firmware.
+
+1. Build the [ARMv7 Rust supervisor](../supervisor/README.md) with the default event policy and the [matching C module](../resident/README.md) separately. Put `c5-supervisor`, `earc_route-5.4.ko` the unchanged upstream [NOTICE](../../upstream/kmod/NOTICE) and a copy of [the module license](../../upstream/kmod/LICENSE) named `GPL-2.0.txt` in a private directory. [build-service.sh](build-service.sh) pins this release's exact binary hashes. A different compiler or artifact can change them. A mismatch stops packaging and requires independent review and validation of the pair.
+2. Set `PAIR` to that directory and `NDK` to the relocated [webOS Homebrew native toolchain](https://github.com/webosbrew/native-toolchain) root. This build used the ARM webOS Linux gnueabi SDK, a native C compiler, GNU binutils and tar, curl, qemu-arm, and an ARM Linux runtime at `/usr/arm-linux-gnueabi` (override with `ARM_RUNTIME`). QEMU runs the service checks against an ARM Linux runtime with SDK libraries. It does not emulate webOS.
+3. Use Node 22 and the [LG webOS CLI](https://webostv.developer.lge.com/develop/tools/cli-installation) with the TV profile. Run the following from this directory with an isolated tooling directory outside the package.
+
+```sh
+export TOOLS="$(mktemp -d)"
+npm install --prefix "$TOOLS" @webos-tools/cli@3.2.6 playwright@1.56.1 \
+    @resvg/resvg-js@2.6.2 qrcode-generator@1.4.4 @fontsource-variable/inter@5.2.8 jsqr@1.4.0
+export NODE_PATH="$TOOLS/node_modules"
+export PATH="$NODE_PATH/.bin:$PATH"
+playwright install chromium
+sh package.sh
+node tests/ui.cjs
+node tests/preview.cjs
+```
+
+The package build checks the input pair, exercises service dispatch, builds the ARM service, renders icons and includes a checksum-verified [DTS wordmark](https://github.com/simple-icons/simple-icons/blob/16.0.0/icons/dts.svg). See [notices](notices.txt). The CLI identifies the HTML entry point as architecture-independent. The packaging script sets the final architecture to ARM for the native service, then reopens the package to check its contents and permissions. Output goes to `build/dist`. Preview images in `build/screens` use simulated data and are excluded from the IPK.
+
+## Validation boundary
+
+- The browser test opened the UI extracted from the package with a simulated service. It passed 170 checks, including remote navigation, permission handling, setup, restoration, recovery after reinstall, display bounds, logo baseline alignment, QR decoding, all seven sound settings, stale values and rejected readbacks.
+- On an OLED77C5PUA running 33.31.69, webOS registered the 0.1.0 ARM package and launched the app. The local service began unprivileged. After explicit approval, it ran with administrator access and the app showed **Compatibility verified** and **Ready to install**. A separate read-only check matched eight reference modules and six audio libraries. The 0.1.1 update exchanged only interface resources and package metadata. It launched successfully but the service started unprivileged again.
+- The C5 registered 0.1.2 and all 24 installed files matched the IPK. The packaged Rust controller read all seven preferences and reported the correct connection and port. An independent query to LG confirmed each value. We tested writes against simulated responses only. The next settings test should record and restore a single preference on an idle input.
+- The startup directory stayed empty, the driver stayed unloaded and the model remained `TrueHD`. The configuration databases, EDID cache and Homebrew startup script matched the pre-install baseline.
+- The next hardware check is a disabled audio installation followed by restoration and removal. The enabled lifecycle, package deletion and reinstall on a real TV, cold boot and extended standby still need verification with this package.
