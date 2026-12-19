@@ -1,6 +1,6 @@
 'use strict';
 const TV = (() => {
-  const service='io.mihir.c5dts.service';
+  const service='org.c5dts.passthrough.service';
   const inFlight=new Set();
   // Retain the native bridge until the reply, even if the page loses focus.
   function call(uri, body, wait=18000) {

@@ -4,7 +4,7 @@
   const app=$('app'), modal=$('modal'), live=$('live');
   const labels={overview:'Overview',startup:'Startup',diagnostics:'Diagnostics',manage:'Manage',about:'About'};
   const modes={powerOn:'At power on',firstStream:'First DTS stream'};
-  const version='0.1.7';
+  const version='0.1.8';
   const formats='Pass DTS core over eARC, ARC or Optical.\nDTS-HD Master Audio requires eARC.';
   const escape=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const safeMode=mode=>mode==='first-stream'?'firstStream':'powerOn';
@@ -102,6 +102,8 @@
           rows+=row('receipt','page','Installation receipt','View managed files and the original HDMI setting.');
           if(s.page==='disabled') rows+=row('enable','startup','Enable DTS','Activate passthrough using your selected startup mode.',modeName());
           else rows+=row('disable','startup',active()?'Disable DTS':'Restore HDMI setting','Keep the software installed and restore the saved value.');
+          if(s.page==='active' && ['loaded','waiting'].includes(s.status.state))
+            rows+=row('hdmiBadges','port','Refresh HDMI badges','Reopen an input if the HDMI details panel is missing DTS or DTS-HD.');
           rows+=row('uninstall','bin','Restore TV and uninstall','Restore the original setting and remove the audio software.','','danger');
         } else if (s.page==='ready') rows+=row('install','install','Install audio software','Save your original HDMI setting. DTS stays off until enabled.');
         else if(s.page==='permission') rows+=row('permission','shield','Review access','Authorize the local service through Homebrew Channel.');
@@ -182,6 +184,11 @@
     'No reply':'The service did not reply in time. Check the current status before trying again.',
     'No webOS service bus':'Open the installed app on a supported webOS TV.',
     'Request denied':'The service could not verify which app made the request.',
+    'panel not attached':'The HDMI panel is unavailable on this build. Audio can still work.',
+    'DTS is not ready':'Wait until the driver is loaded or listening for a DTS stream.',
+    'preload not paused':'The TV could not start a fresh HDMI panel. No sound settings were changed.',
+    'preload restore not confirmed':'LG panel preloading could not be verified. Restart the TV before retrying.',
+    'check HDMI return port':'Check the receiver/soundbar connection and refresh the TV status.',
     'settings read failed':'LG did not return the current sound settings.',
     'sound settings changed':'The TV settings changed while the app was checking them.',
     'sound setting unconfirmed':'The TV did not confirm the new value.',
@@ -371,6 +378,31 @@
     preview();
   }
 
+  function chooseBadgeInput({returnPort}) {
+    if(![1,2,3,4].includes(returnPort)) {
+      info('Check HDMI connection',txt('The TV has not identified its audio return port. Check the receiver/soundbar connection and try again.'));
+      return;
+    }
+    const options=[['Cancel',dismiss]];
+    for(const port of [1,2,3,4].filter(p=>p!==returnPort)) {
+      const input='HDMI '+port;
+      options.push([input,()=>confirm('Reopen '+input+'?',
+        'The TV will close the background panel and switch to '+input+'. Picture and sound may pause briefly. App preloading may pause for up to four seconds. No audio settings will change.',
+        'Open '+input, async()=>{
+          if(s.pending) return;
+          s.pending=true;
+          working('Opening '+input,'Refreshing HDMI details');
+          try {
+            const data=await TV.request('badgeHdmi'+port);
+            if(!data.requested) throw Error('Incomplete');
+            dismiss();
+          } catch(e) {showError(e);}
+          finally {s.pending=false;}
+        })]);
+    }
+    dialog('Refresh HDMI badges',txt('Choose the source with a missing badge. This opens a fresh HDMI panel. After DTS audio starts, expand the input banner to check the format.')+
+      txt('HDMI '+returnPort+' is reserved for audio return.'),options,{cls:'wide'});
+  }
   const openSound=soundChecklist({dialog,button,icon,badge,txt,escape,working,focus,dismiss,request:TV.request,human});
   function act(id) {
     if(s.pending) return;
@@ -381,6 +413,9 @@
       case 'close': confirm('Close DTS Passthrough?', 'Closing this app leaves your current audio settings in place.', 'Close app',()=>window.close());break;
       case 'retry': refresh(true);break;
       case 'startupMenu': showTab('startup'); break;
+      case 'hdmiBadges':
+        if(s.root && s.page==='active') query('soundRead','Checking inputs',chooseBadgeInput);
+        break;
       case 'soundChecklist':
         if(!s.root) {info('Access required',txt('Review access on Overview to read and change the TV’s sound settings.'));break;}
         if(s.page==='blocked'||needsHelp()) {info('Check required',txt('Review compatibility and any recovery steps on Overview before changing TV preferences.'));break;}
@@ -457,7 +492,7 @@
           pair('Typography','@rsms / Inter  ·  SIL Open Font License')+
           pair('QR codes','@kazuhikoarase / qrcode-generator  ·  MIT')+
           pair('DTS logo','@simple-icons / Simple Icons  ·  DTS is a trademark of its owner.')+
-          note('github.com/mihir-io/LG-C5-DTS-Passthrough'),{cls:'wide credits'});break;
+          note('The matching audio module source is available with this release.'),{cls:'wide credits'});break;
     }
   }
   function back() {

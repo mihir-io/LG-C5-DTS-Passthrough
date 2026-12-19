@@ -2,7 +2,11 @@ use super::io::*;
 use super::*;
 use std::collections::BTreeMap;
 
-fn fields<const N: usize>(s: &str, section: &str, keys: [&str; N]) -> Result<[String; N]> {
+pub(super) fn fields<const N: usize>(
+    s: &str,
+    section: &str,
+    keys: [&str; N],
+) -> Result<[String; N]> {
     let mut active = section.is_empty();
     let mut values = BTreeMap::new();
     for row in s.lines() {

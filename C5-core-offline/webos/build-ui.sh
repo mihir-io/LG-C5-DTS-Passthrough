@@ -5,7 +5,7 @@ cp ui/*.js ui/*.css ui/*.html ui/appinfo.json build/ui/
 node design.cjs
 logo=build/dts-simple-16.0.0.svg
 if [ ! -s "$logo" ]; then
-    curl -fsSL --max-time 25 -A 'LG-C5-DTS-Passthrough/0.1 (https://github.com/mihir-io/LG-C5-DTS-Passthrough)' \
+    curl -fsSL --max-time 25 -A 'LG-C5-DTS-Passthrough/0.1' \
       https://raw.githubusercontent.com/simple-icons/simple-icons/16.0.0/icons/dts.svg -o "$logo"
 fi
 printf '%s  %s\n' 1e468dc7745e630ce5365b80c8f4778b859578601d2ae4d2e8dba6863060ab80 "$logo" | sha256sum -c -

@@ -28,6 +28,10 @@ int main(void) {
     }
     assert(!strcmp(lookup(APP_ID,"verboseOff","{}")->arg,"off"));
     assert(!strcmp(lookup(APP_ID,"verboseClear","{}")->arg,"clear"));
+    assert(!lookup(APP_ID,"badgeHdmi5","{}"));
+    assert(!lookup(APP_ID,"guard-preload","{}"));
+    assert(!lookup(APP_ID,"badgeHdmi1","{\"port\":2}"));
+    assert(!strcmp(lookup(APP_ID,"badgeHdmi4","{}")->arg,"4"));
     assert(!lookup(APP_ID,"exec","{}"));
     assert(!lookup(APP_ID,"uninstall force","{}"));
     assert(!lookup(APP_ID,"enable","{}"));

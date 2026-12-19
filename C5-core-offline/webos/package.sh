@@ -5,7 +5,7 @@ umask 022
 ulimit -c 0
 sh build-service.sh
 sh build-ui.sh
-id=io.mihir.c5dts
+id=org.c5dts.passthrough
 version=$(node -p "require('./ui/appinfo.json').version")
 stem=${id}_${version}
 mkdir -p build/dist
@@ -28,7 +28,8 @@ ares-package build/ui build/service --outdir "$stage"
  ar rcD "${stem}_arm.ipk" debian-binary control.tar.gz data.tar.gz
  ar t "${stem}_arm.ipk" | tr '\n' ' ' | grep -qx 'debian-binary control.tar.gz data.tar.gz '
 )
-artifact=build/dist/${stem}_arm.ipk
+download=LG-C5-DTS-Passthrough_${version}_arm.ipk
+artifact=build/dist/$download
 cp "$stage/${stem}_arm.ipk" "$artifact"
 ares-package -i "$artifact"
 extract=$(mktemp -d "$PWD/build/check.XXXXXXXX")
@@ -46,5 +47,6 @@ test -z "$(find "$extract" -type l -print -quit)"
 test -z "$(find "$extract" -type f -perm /022 -print -quit)"
 test -z "$(find "$extract" -name '*.cjs' -o -name 'fixture*' -o -name '*.py')"
 for js in "$app"/*.js; do node --check "$js"; done
+node tests/package.cjs "$extract" "$stage/meta/control" "$artifact"
 printf '%s\n' "$app" > build/test-app-path
-(cd build/dist && sha256sum "${stem}_arm.ipk" > "${stem}_arm.ipk.sha256" && cat "${stem}_arm.ipk.sha256")
+(cd build/dist && sha256sum "$download" > "$download.sha256" && cat "$download.sha256")

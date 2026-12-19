@@ -1,6 +1,6 @@
 # Managing DTS passthrough on a C5
 
-**Experimental package for LG OLED77C5PUA, firmware 33.31.69.** The [webOS app and native service](../webos/README.md) use the [Rust controller](src/device/launcher/app.rs) for setup, both loading policies, diagnostics and removal. Read the [release requirements](https://github.com/mihir-io/LG-C5-DTS-Passthrough/releases/tag/v0.1.7) before installing. Earlier [hardware startup trials](LAUNCHER.md) used temporary jobs.
+**Experimental package for LG OLED77C5PUA, firmware 33.31.69.** The [webOS app and native service](../webos/README.md) use the [Rust controller](src/device/launcher/app.rs) for setup, both loading policies, diagnostics and removal. Read the [release requirements](https://github.com/mihir-io/LG-C5-DTS-Passthrough/releases/tag/v0.1.8) before installing. Earlier [hardware startup trials](LAUNCHER.md) used temporary jobs.
 
 ## Restoring the original HDMI setting
 

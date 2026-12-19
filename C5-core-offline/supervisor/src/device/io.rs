@@ -102,6 +102,8 @@ pub(super) fn luna(op: &str, params: Value) -> Result<Value> {
         "publish" => "service.eim/updateEdid",
         "model_set" => "service.config/setConfigs",
         "input" => "applicationManager/launch",
+        "running" => "applicationManager/running",
+        "close-input" => "applicationManager/closeByAppId",
         "setting" => "settingsservice/setSystemSettings",
         _ => return Err("unsupported LG operation"),
     };
@@ -351,7 +353,7 @@ pub(super) fn foreground() -> Result<String> {
         "com.webos.app.hdmi3" => "3",
         "com.webos.app.hdmi4" => "4",
         "com.webos.app.home" => "home",
-        "io.mihir.c5dts" => "manager",
+        "org.c5dts.passthrough" => "manager",
         "" => "transition",
         _ => "other",
     }

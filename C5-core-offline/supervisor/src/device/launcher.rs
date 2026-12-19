@@ -398,6 +398,9 @@ fn session(locked: Locked, config: Config, wake: startup::Wake) -> Result<Option
     }
     check(Policy::parse(&mode)? == config.policy, "policy changed")?;
     trace::record(Milestone::Listening);
+    // Prepare the passive reader before returning to HDMI in either mode.
+    // No UI failure can authorize, suppress or prolong an audio session.
+    let panel = app::badge::Panel::start().ok();
     let mut next = 0;
     loop {
         if now() >= next {
@@ -462,7 +465,12 @@ fn session(locked: Locked, config: Config, wake: startup::Wake) -> Result<Option
                         _ => return Err("unexpected standby handoff"),
                     }
                 }
-                "resident" | "draining" => sleep(1000),
+                reply @ ("resident" | "draining") => {
+                    if let Some(panel) = &panel {
+                        panel.sample(if reply == "resident" { id } else { 0 });
+                    }
+                    sleep(1000)
+                }
                 _ => return Err("resident owner lost"),
             }
         }

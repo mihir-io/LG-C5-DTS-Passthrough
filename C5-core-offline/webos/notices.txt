@@ -5,8 +5,6 @@ https://github.com/simple-icons/simple-icons/blob/16.0.0/icons/dts.svg
 https://github.com/simple-icons/simple-icons/blob/16.0.0/LICENSE.md
 DTS is a trademark of its owner. This project is not sponsored or endorsed by DTS or LG.
 
-DTS Passthrough by @mihir-io
-https://github.com/mihir-io/LG-C5-DTS-Passthrough
 Audio driver port by @josippapez
 https://github.com/josippapez/dts_restore_plus/tree/4b9600967c06296179ea2e01d4531a0b77dd633c/webos25/kmod
 The eARC route comes from Glasshouse. The HDMI input route comes from lg-g5-dts.
@@ -21,9 +19,7 @@ https://github.com/webosbrew/native-toolchain
 https://github.com/webosbrew/home-chooser
 
 Audio module based on josippapez/dts_restore_plus, licensed under GPL version 2.
-Source and modifications
-https://github.com/mihir-io/LG-C5-DTS-Passthrough/tree/codex/c5-rust/upstream
-https://github.com/mihir-io/LG-C5-DTS-Passthrough/tree/codex/c5-rust/C5-core-offline/resident
+The matching source archive is distributed alongside this IPK on the project release page.
 See GPL-2.0.txt. Inter is distributed under the SIL Open Font License in Inter.txt.
 
 QR Code Generator for JavaScript

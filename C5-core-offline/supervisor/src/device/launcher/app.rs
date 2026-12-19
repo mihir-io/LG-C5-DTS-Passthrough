@@ -4,6 +4,7 @@ use super::*;
 use std::fs::File;
 use std::path::Path;
 use std::process::{Command, Stdio};
+pub(super) mod badge;
 mod files;
 mod model;
 mod sound;
@@ -234,6 +235,7 @@ fn retire_owned(
         disk(lock.request())? == Request::Run && disk(lock.ready())?.is_none(),
         "still enabled",
     )?;
+    badge::cleanup();
     if remove {
         finish()?;
     }
@@ -259,6 +261,9 @@ fn manage(args: &[String]) -> Result<Value> {
     match (verb, args.len()) {
         ("support", 1) => return Ok(support::export()),
         ("sound", 2) => return sound::command(&args[1]),
+        ("badge", 2) if matches!(args[1].as_str(), "1" | "2" | "3" | "4") => {
+            return badge::open_input(&args[1])
+        }
         ("check", 1) => {
             let r = preflight();
             return Ok(
@@ -340,6 +345,9 @@ fn manage(args: &[String]) -> Result<Value> {
 }
 pub(in crate::device) fn dispatch() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(2).collect();
+    if matches!(args.as_slice(),[v] if v=="guard-preload") {
+        return badge::preload_guard();
+    }
     if matches!(args.as_slice(),[v] if v=="run") {
         let result = worker(&Layout::system());
         trace::record(if result.is_ok() {
@@ -366,6 +374,9 @@ mod tests {
         for args in [
             vec![],
             vec!["run"],
+            vec!["guard-preload"],
+            vec!["badge", "5"],
+            vec!["badge", "2", "1"],
             vec!["install", "extra"],
             vec!["support", "/tmp/name"],
             vec!["sound"],

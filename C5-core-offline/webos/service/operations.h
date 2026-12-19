@@ -3,7 +3,7 @@
 #pragma once
 #include <stdbool.h>
 #include <string.h>
-#define APP_ID "io.mihir.c5dts"
+#define APP_ID "org.c5dts.passthrough"
 #define SERVICE_ID APP_ID ".service"
 #define INSTALLED "/var/lib/webosbrew/c5-launcher/bin/c5-supervisor"
 #define DRIVER "earc_route-5.4.ko"
@@ -24,6 +24,10 @@
     X(verboseOff,  "verbose",  "off") \
     X(verboseClear,"verbose",  "clear") \
     X(verboseShow, "verbose",  "show") \
+    X(badgeHdmi1, "badge", "1") \
+    X(badgeHdmi2, "badge", "2") \
+    X(badgeHdmi3, "badge", "3") \
+    X(badgeHdmi4, "badge", "4") \
     X(soundRead,   "sound",    "read") \
     X(outputHdmi, "sound", "outputHdmi") \
     X(outputOptical, "sound", "outputOptical") \

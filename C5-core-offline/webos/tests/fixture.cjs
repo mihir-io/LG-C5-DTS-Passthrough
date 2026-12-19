@@ -1,6 +1,6 @@
 // Test-only in-memory adapter, excluded from the webOS package.
 function mock(init) {
-  const app='io.mihir.c5dts.service/';
+  const app='org.c5dts.passthrough.service/';
   const hbc='org.webosbrew.hbchannel.service/elevateService';
   const digest='bfe8c36477659caa117d67ccf1299d8363ef74f0c58820399d47e5d937b9bdcc';
   const fingerprint={sha256:digest,bytes:3051096,matches:true,elfBits:32,machine:40};
@@ -41,10 +41,11 @@ function mock(init) {
   function dispatch(uri,body) {
     if(uri==='com.webos.service.tv.systemproperty/getSystemInfo')
       return {modelName:'OLED77C5PUA',firmwareVersion:store.blocked?'99.01.00':'33.31.69',sdkVersion:'10.3.1'};
-    if(uri===hbc && body.id==='io.mihir.c5dts.service') { store.root=true;return {}; }
+    if(uri===hbc && body.id==='org.c5dts.passthrough.service') { store.root=true;return {}; }
     if(!uri.startsWith(app)||JSON.stringify(body)!=='{}') throw Error('unexpected service call');
     const method=uri.slice(app.length);
     if(store.fail===method) return {data:{ok:false,reason:'model restoration not confirmed'}};
+    if(/^badgeHdmi[134]$/.test(method)) return {data:{requested:true}};
     if(method==='soundRead') return {data:{settings:{...store.settings},returnPort:2,
       link:!store.unconfirmed&&store.settings.soundOutput==='external_arc'?(store.settings.eArcSupport==='on'?'eARC':'ARC'):null}};
     if(Object.hasOwn(soundOps,method)) {

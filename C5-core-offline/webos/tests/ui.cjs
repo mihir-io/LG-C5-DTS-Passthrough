@@ -79,7 +79,8 @@ const qt=k=>'[data-key="'+k+'"]';
     await start();
     eq(await current(),'install');
     const metadata=require(path.join(path.dirname(ui),'appinfo.json'));
-    eq(metadata.vendor,'@mihir-io');
+    eq(metadata.id,'org.c5dts.passthrough');
+    eq(metadata.vendor,'DTS Passthrough Project');
     eq(await page.locator('.about .muted').innerText(),'v'+metadata.version);
     const formats=async()=>{
       await checkBrand();
@@ -201,13 +202,28 @@ const qt=k=>'[data-key="'+k+'"]';
         for(const handle of ['@mihir-io','@josippapez','@rorygallagher2024','@dakenf','@Mokto','@webosbrew','@rsms','@kazuhikoarase','@simple-icons'])
           eq(copy.includes(handle),true);
         eq(copy.includes(metadata.version),true);
-        const publisher=metadata.vendor.slice(1);
-        eq(copy.toLowerCase().replaceAll(publisher,'').includes(publisher.split('-')[0]),false);
+        eq(copy.match(/@mihir-io/g),['@mihir-io']);
+        eq(/mihir/i.test(copy.replace('@mihir-io','')),false);
       }
       await back();
     }
     await start({state:'loaded',mode:'power-on'},1280);
     await formats();
+    await click('nav-manage');await checkLayout();
+    await click('hdmiBadges');await title('Refresh HDMI badges');
+    eq(await page.locator('.dialog .actions button').allTextContents(),['Cancel','HDMI 1','HDMI 3','HDMI 4']);
+    await click('option1');await title('Reopen HDMI 1?');await back();await idle();
+    eq((await calls()).some(c=>c.startsWith('badgeHdmi')),false);
+    await click('hdmiBadges');await title('Refresh HDMI badges');
+    await click('option2');await title('Reopen HDMI 3?');await click('option1');await idle();
+    eq((await calls()).filter(c=>c.startsWith('badgeHdmi')),['badgeHdmi3']);
+    eq(await page.evaluate(()=>fixture.writes),[]);
+    await start({state:'waiting',mode:'first-stream',fail:'badgeHdmi4'});
+    await click('nav-manage');await click('hdmiBadges');await title('Refresh HDMI badges');
+    await click('option3');await title('Reopen HDMI 4?');await click('option1');await title('Couldn’t finish');
+    await back();await idle();
+    await start({state:'disabled'});
+    await click('nav-manage');eq(await page.locator(qt('hdmiBadges')).count(),0);
     await click('nav-about');await click('credits');await title('Software credits');
     for(const setup of [{filesMatch:false,state:'disabled'},{state:'disabling',mode:'first-stream'},
       {state:'armed',mode:'first-stream'},{state:'waiting',mode:'first-stream'},{state:'recovery_required',mode:'power-on'},
