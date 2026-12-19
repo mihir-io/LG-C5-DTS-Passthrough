@@ -46,6 +46,8 @@ No early installation path has been verified on this firmware. Snapshot restorat
 
 **Source behavior matters.** A later EDID refresh can interrupt the link. A source may keep playing its current track until the player reopens it. Avoid unnecessary refreshes, verify both the actual offer and incoming codec, and treat a previously rejected decoder request separately from a source that is still sending PCM. The preferred outcome is a correct first offer before the source chooses its audio format.
 
+The [decoder retry investigation](DECODER-RETRY.md) follows a stream that arrived too early. The offline C5 replay distinguishes starting an already connected decoder from restoring its compressed output route.
+
 ## Reproduction limits
 
 The lab checks pin a particular firmware, receiver setup, source and empty input. These conditions describe the experiment. The empty-input Auto case cannot authorize DTS playback. This work did not demonstrate an early boot, initialization with no output objects, a first EDID guarantee, or continuity across a live capability change. The build passed 105 Rust tests, 19 recording comparisons with 2,249 matching decisions on the builder, ARM emulator and TV, and 34 injected fault cases on the two offline builds.
