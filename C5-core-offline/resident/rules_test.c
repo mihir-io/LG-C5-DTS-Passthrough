@@ -23,7 +23,7 @@ int main(void)
                 for (unsigned a=0; a<4; a++)
                     for (unsigned b=0; b<4; b++)
                         for (unsigned flags=0; flags<4; flags++) {
-                            unsigned codecs[]={1,48,51,0};
+                            const unsigned codecs[]={1,48,51,0};
                             ed_u32 c[2]={codecs[a],codecs[b]};
                             ed_u8 live[2]={flags&1,flags>>1};
                             int want=-1;

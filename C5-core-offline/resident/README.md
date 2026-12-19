@@ -12,6 +12,8 @@ The original module records only the first five accepted formats. A round trip w
 
 ## Offline checks
 
+The [C module review](hybrid/AUDIT.md) and [C/Rust comparison](hybrid/README.md) cover a separate offline test program. The hardware-tested module still uses C. The comparison includes Valgrind, Cppcheck and an emulated ARM64 run.
+
 From the repository root on Linux, run
 
 ```sh
