@@ -400,6 +400,28 @@ mod tests {
         }
     }
     #[test]
+    fn no_activation_does_not_bypass_unverified_hdmi_or_remove_the_receipt() {
+        let (_d, l, p) = setup();
+        l.install(&p, "TrueHD").unwrap();
+        for remove in [false, true] {
+            let d = Store::open(&l.root, "fixture".into(), l.uid).unwrap();
+            let result = retire_owned(
+                d,
+                || Ok(()),
+                || Err(std::io::Error::other("HDMI restoration pending")),
+                || panic!("unverified cleanup"),
+                remove,
+            );
+            assert_eq!(result, Err("HDMI restoration pending"));
+            assert_eq!(l.original(&p.app).unwrap(), "TrueHD");
+        }
+        let d = Store::open(&l.root, "fixture".into(), l.uid).unwrap();
+        let ok = retire_owned(d, || Ok(()), || Ok(()), || l.remove(&p.app), true).unwrap();
+        assert_eq!(ok["hdmiProfilesVerified"], true);
+        assert!(!l.present().unwrap());
+    }
+
+    #[test]
     fn uninstall_after_disable_still_verifies_saved_value() {
         let (_d, l, p) = setup();
         l.install(&p, "TrueHD").unwrap();

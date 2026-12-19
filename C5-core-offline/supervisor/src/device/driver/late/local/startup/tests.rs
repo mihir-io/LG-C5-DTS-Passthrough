@@ -262,3 +262,150 @@ fn ordinary_audio_never_arms_first_stream_and_early_dts_bypasses_quiet_poll_dela
         );
     }
 }
+
+fn parked_manager_frame() -> Frame {
+    Frame {
+        begin: 12,
+        end: 15,
+        owner: 37,
+        hdmi: ["1", "1", "PCM", "48000", "5824", "562500"].map(str::to_owned),
+        decoders: vec![
+            ["HDMI_PORT3", "0", "1", "PCM", "2", "1"].map(str::to_owned),
+            ["HDMI_PORT1", "0", "1", "UNKNOWN", "0", "1"].map(str::to_owned),
+        ],
+        outputs: (
+            14,
+            ["0", "0", "0", "1", "PCM", "1", "0", "0"].map(str::to_owned),
+            ["1", "1", "0", "Pass-Through", "1", "2"].map(str::to_owned),
+            ["On", "1", "2"].map(str::to_owned),
+        ),
+        arc_on: "0".into(),
+        arc_fields: json!({"Underflow":"94495"}),
+        optic_fields: json!({"underflow":"0"}),
+        edid: STOCK1.into(),
+        input1: STOCK1.into(),
+    }
+}
+
+#[test]
+fn stopped_pcm_requires_two_bound_muted_slots_and_the_retiring_manager() {
+    let frame = parked_manager_frame();
+    let port = |f: &Frame| parked_pcm_port(f, "manager", true, 37);
+    assert!(idle_state(&frame, 1).is_none());
+    assert!(stopped_port(&frame, "manager", true, 37).is_none());
+    for source in 1..=4 {
+        for other in 1..=4 {
+            let mut f = frame.clone();
+            f.decoders[0][0] = format!("HDMI_PORT{}", 4 - source);
+            f.decoders[1][0] = format!("HDMI_PORT{}", 4 - other);
+            for _ in 0..2 {
+                assert_eq!(port(&f), (source != other).then_some(source));
+                f.decoders.swap(0, 1);
+            }
+        }
+    }
+    for (front, release, id) in [
+        ("home", true, 37),
+        ("1", true, 37),
+        ("manager", false, 37),
+        ("manager", true, 0),
+        ("manager", true, 38),
+    ] {
+        assert!(parked_pcm_port(&frame, front, release, id).is_none());
+    }
+    for slot in 0..2 {
+        for (index, value) in [
+            (0, "APP"),
+            (1, "1"),
+            (2, "0"),
+            (3, "DTS"),
+            (4, "6"),
+            (5, "0"),
+        ] {
+            let mut f = frame.clone();
+            f.decoders[slot][index] = value.into();
+            assert!(port(&f).is_none());
+        }
+    }
+    for (index, value) in [
+        (0, "0"),
+        (1, "0"),
+        (2, "DTS_HD"),
+        (2, "DTS"),
+        (2, "TRUEHD"),
+        (3, "192000"),
+        (4, "0"),
+        (5, "0"),
+    ] {
+        let mut f = frame.clone();
+        f.hdmi[index] = value.into();
+        assert!(port(&f).is_none());
+    }
+    for (index, value) in [(1, "0"), (3, "DTS"), (4, "7"), (5, "6")] {
+        let mut f = frame.clone();
+        f.outputs.2[index] = value.into();
+        assert!(port(&f).is_none());
+    }
+    let mut f = frame.clone();
+    f.outputs.1[0] = "1".into();
+    assert!(port(&f).is_none());
+    f = frame;
+    f.outputs.3[0] = "Off".into();
+    assert!(port(&f).is_none());
+}
+
+#[test]
+fn only_empty_pcm_fifo_progresses_during_a_stable_release() {
+    let a = Link {
+        audio: 50,
+        video: 60,
+        generation: [1, 2, 3, 4],
+    };
+    let b = Link {
+        audio: 56,
+        video: 66,
+        ..a
+    };
+    let mut frame = parked_manager_frame();
+    let old = (
+        parked_sample(frame.clone(), a).unwrap(),
+        crate::Stats::new(),
+    );
+    frame.arc_fields["Underflow"] = json!("94795");
+    frame.outputs.0 += 17;
+    let next = (
+        parked_sample(frame.clone(), b).unwrap(),
+        crate::Stats::new(),
+    );
+    assert!(continuous(Some(&old), Some(&next)));
+    assert!(!continuous(Some(&next), Some(&old)));
+    assert!(!continuous(Some(&old), None));
+    for link in [
+        a,
+        Link {
+            generation: [9; 4],
+            ..b
+        },
+        Link { audio: 0, ..b },
+        Link { video: 1, ..b },
+    ] {
+        assert!(!old
+            .0
+            .continues(&parked_sample(frame.clone(), link).unwrap()));
+    }
+    let mut changed = next.clone();
+    changed.1.insert("calls_seen".into(), 1);
+    assert!(!continuous(Some(&old), Some(&changed)));
+    for underflow in ["94495", "0"] {
+        let mut f = frame.clone();
+        f.arc_fields["Underflow"] = json!(underflow);
+        assert!(!old.0.continues(&parked_sample(f, b).unwrap()));
+    }
+    frame.optic_fields["underflow"] = json!("1");
+    assert!(!old.0.continues(&parked_sample(frame, b).unwrap()));
+    let mut ordinary = old.0;
+    ordinary.feed = None;
+    let mut changed = ordinary.clone();
+    changed.underflow += 1;
+    assert!(!ordinary.continues(&changed));
+}

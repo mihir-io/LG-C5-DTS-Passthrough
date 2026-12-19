@@ -155,13 +155,57 @@ fn publish(a: &Action, enable: bool) -> Result<()> {
     }
 }
 
-pub(in crate::device) fn refresh_installed(enable: bool) -> Result<()> {
-    // A boot recovery or a release away from the manager still restores
-    // the saved model. Do not disrupt a playing source from the background.
-    if !enable && foreground() != Ok("manager".into()) {
-        return Ok(());
+// Eligibility to pulse an input is deliberately narrower than the set
+// we must inspect. Include the return port and disconnected inputs here,
+// even when the HDMI services report an empty change list.
+type Targets = [Option<String>; 4];
+
+fn verify_offers(
+    expected: &Targets,
+    mut read: impl FnMut(usize) -> Result<Vec<u8>>,
+) -> Result<[String; 4]> {
+    let mut hashes = [const { String::new() }; 4];
+    for (index, target) in expected.iter().enumerate() {
+        let port = index + 1;
+        let data = read(port)?;
+        let digest = sha(&data);
+        check(
+            edid::advertised(port, &data)? == edid::Advertised::NoDts
+                && target.as_ref().is_none_or(|wanted| wanted == &digest),
+            "HDMI restoration pending",
+        )?;
+        hashes[index] = digest;
     }
-    let mut completed = [false; 4];
+    Ok(hashes)
+}
+
+fn confirm_originals(expected: &Targets) -> Result<()> {
+    let hashes = verify_offers(expected, |port| {
+        edid_bytes(&text(&format!(
+            "/proc/lg/hdmi20/port{}/edid",
+            driver_index(port)?
+        ))?)
+    })?;
+    check(
+        model()? == "TrueHD" && owner()? == 0 && absent()? && ports()? == hashes,
+        "HDMI restoration pending",
+    )
+}
+
+pub(in crate::device) fn verify_restored() -> Result<()> {
+    confirm_originals(&[const { None }; 4])
+}
+
+pub(in crate::device) fn refresh_installed(enable: bool) -> Result<()> {
+    // Restoring configd is distinct from repairing an already published
+    // offer. A background stop can verify a clean TV, never pulse a source.
+    let mut completed: Targets = [const { None }; 4];
+    if !enable {
+        if confirm_originals(&completed).is_ok() {
+            return Ok(());
+        }
+        check(foreground()? == "manager", "HDMI restoration pending")?;
+    }
     let mut stable = Tracker::default();
     let deadline = now() + 13_000_000;
     while now() < deadline {
@@ -171,11 +215,18 @@ pub(in crate::device) fn refresh_installed(enable: bool) -> Result<()> {
             continue;
         }
         let Some(a) = p.changes.first() else {
-            return Ok(());
+            return if enable {
+                Ok(())
+            } else {
+                confirm_originals(&completed)
+            };
         };
-        check(!completed[a.port - 1], "HDMI reverted after refresh")?;
+        check(
+            completed[a.port - 1].is_none(),
+            "HDMI reverted after refresh",
+        )?;
         publish(a, enable)?;
-        completed[a.port - 1] = true;
+        completed[a.port - 1] = Some(a.edit.after.clone());
         stable = Tracker::default();
     }
     Err("HDMI refresh did not settle")

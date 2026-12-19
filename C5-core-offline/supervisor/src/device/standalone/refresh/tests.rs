@@ -97,3 +97,68 @@ fn no_publication_on_wrong_route_or_unrecognized_profile() {
         assert!(trial(1, 2, &b, value, enable, "").is_err());
     }
 }
+
+#[test]
+fn restore_reads_every_socket_even_when_nothing_is_eligible() {
+    let none: Targets = [const { None }; 4];
+    let stock = |p| edid::fixture(p, 128, STOCK);
+    let mut visits = vec![];
+    let verified = verify_offers(&none, |p| {
+        visits.push(p);
+        Ok(stock(p))
+    })
+    .unwrap();
+    assert_eq!(visits, [1, 2, 3, 4]);
+    for p in 1..=4 {
+        let mut targets = none.clone();
+        targets[p - 1] = Some(verified[p - 1].clone());
+        assert!(verify_offers(&targets, |port| Ok(stock(port))).is_ok());
+        for value in [DTS, "2f0f7f071507505706003d04c0675400"] {
+            let stale = edid::fixture(p, 128, value);
+            assert!(verify_offers(&none, |port| Ok(if port == p {
+                stale.clone()
+            } else {
+                stock(port)
+            }))
+            .is_err());
+        }
+        // A different valid, DTS-free profile is not a verified write.
+        assert!(verify_offers(&targets, |port| Ok(edid::fixture(port, 256, STOCK))).is_err());
+        assert!(verify_offers(&none, |port| if port == p {
+            Err("no EDID")
+        } else {
+            Ok(stock(port))
+        })
+        .is_err());
+        assert!(verify_offers(&none, |port| {
+            let mut b = stock(port);
+            if p == port {
+                b[159] ^= 1;
+            }
+            Ok(b)
+        })
+        .is_err());
+    }
+}
+
+#[test]
+fn restore_all_live_offers_and_verify_full_images_before_completion() {
+    for sink in 1..=4 {
+        for mask in 0..16 {
+            let mut targets: Targets = [const { None }; 4];
+            let mut images: [Vec<u8>; 4] = std::array::from_fn(|i| {
+                edid::fixture(i + 1, 128, if mask & (1 << i) == 0 { STOCK } else { DTS })
+            });
+            for (i, image) in images.iter_mut().enumerate() {
+                let p = i + 1;
+                if let Some(a) = trial(p, sink, image, STOCK, false, "").unwrap() {
+                    targets[i] = Some(a.edit.after);
+                    *image = edid::build(p, image, Offer::Stock).unwrap().1;
+                }
+            }
+            let result = verify_offers(&targets, |p| Ok(images[p - 1].clone()));
+            // Never pulse the return input, never claim success if it is stale.
+            assert_eq!(result.is_ok(), mask & (1 << (sink - 1)) == 0);
+        }
+    }
+}

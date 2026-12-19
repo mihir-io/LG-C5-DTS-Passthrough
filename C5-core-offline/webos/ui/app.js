@@ -4,7 +4,7 @@
   const app=$('app'), modal=$('modal'), live=$('live');
   const labels={overview:'Overview',startup:'Startup',diagnostics:'Diagnostics',manage:'Manage',about:'About'};
   const modes={powerOn:'At power on',firstStream:'First DTS stream'};
-  const version='0.1.8';
+  const version='0.1.9';
   const formats='Pass DTS core over eARC, ARC or Optical.\nDTS-HD Master Audio requires eARC.';
   const escape=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const safeMode=mode=>mode==='first-stream'?'firstStream':'powerOn';
@@ -54,8 +54,8 @@
         'A previous version is installed. Restore the original HDMI setting before installing this version.',['uninstall','Restore options','restore']];
       case 'recovery': return [warning('Recovery required'),'Restore the TV',
         'The last startup did not finish. Restore the original HDMI setting before enabling DTS again.',['disable','Restore setting','restore']];
-      case 'pending': return [warning('Waiting for release'),'Restoration pending',
-        'Stop playback so the driver can release the audio path. Retry to finish restoring your settings.',['disable','Retry restore','refresh']];
+      case 'pending': return [warning('Restore incomplete'),'Restoration pending',
+        'Keep playback stopped and this app open. Retry to release the driver and verify all four HDMI inputs.',['disable','Retry restore','refresh']];
       case 'ready': return [badge('Compatibility verified'),'Ready to install',
         formats,['install','Install','install']];
       case 'disabled': return [badge('Installed','check'),'DTS is off',
@@ -179,6 +179,7 @@
     'model or driver changed':'The HDMI setting, saved configuration or driver state differs from the expected starting point.',
     'installation receipt missing or changed':'The installation receipt could not be verified. Keep the current files for recovery.',
     'model restoration not confirmed':'The original HDMI setting could not be verified. Keep the receipt and retry restoration.',
+    'HDMI restoration pending':'The TV could not confirm all four HDMI profiles. Keep this app installed. Check the HDMI and eARC connections, then retry with playback stopped.',
     'driver still present':'The driver is still in use. Stop playback and retry.',
     'Busy':'The TV is still finishing an operation. Wait a moment and refresh status.',
     'No reply':'The service did not reply in time. Check the current status before trying again.',
@@ -270,14 +271,14 @@
           if(result.complete===false && result.retryAfterQuiet===true) {
             again=true;
             const pause=()=>{clearTimeout(quietTimer);dismiss();refresh(true);};
-            dialog('Waiting for audio to stop',
-              txt('Stop HDMI playback so the driver can release the audio path. The app will keep checking while this window is open.')+
+            dialog('Waiting for driver release',
+              txt('If playback is running, stop it. The app will keep checking until the TV can safely release the audio driver.')+
               txt('New starts are blocked. If you leave now, return to Manage to finish the request.'),
               [['Check later',pause]],{back:pause});
             quietTimer=setTimeout(()=>{if(!document.hidden) change(method,nextMode);else pause();},3500);
             return;
           }
-          if(result.complete!==true) throw Error('Incomplete');
+          if(result.complete!==true || result.hdmiProfilesVerified!==true) throw Error('HDMI restoration pending');
           if(nextMode) {
             working('Changing startup mode','Verifying the previous mode is off');
             const state=await TV.request('status');
@@ -293,8 +294,8 @@
       if(method==='uninstall') {
         if(installed()||s.page==='inconsistent') throw Error('Incomplete');
         s.trace={active:false,events:[]};
-        info('Audio software removed',txt('The original HDMI setting has been verified. You can now remove the app from Homebrew Channel.')+
-          txt('An HDMI source may need to reconnect before it sees the original formats.'));
+        info('Audio software removed',txt('The TV’s original HDMI setting is restored. All four HDMI profiles were verified.')+
+          txt('You can now remove this app from Homebrew Channel.'));
       } else if(method==='install') {
         if(s.page!=='disabled') throw Error('Incomplete');
         dialog('Installation complete',txt('Your original HDMI setting is saved. DTS remains off until you enable it.')+
@@ -302,7 +303,7 @@
       } else {
         dismiss();
         toast(nextMode?'Startup mode updated':({grant:'Access verified',powerOn:'Startup requested',firstStream:'Startup requested',
-          disable:'Original setting restored',verboseOn:'Verbose logging on',verboseOff:'Logging stopped. Events kept in memory.',verboseClear:'Event history cleared'}[method]));
+          disable:'HDMI setting restored and all four inputs verified',verboseOn:'Verbose logging on',verboseOff:'Logging stopped. Events kept in memory.',verboseClear:'Event history cleared'}[method]));
       }
     } catch(e) {
       try {await readState();} catch(_) {s.page='inconsistent';}
@@ -441,7 +442,7 @@
           const before=data.installation.activation.before;
           const what=remove?'Remove the startup entry, supervisor, driver and receipt. You can then remove this app in Homebrew Channel.':'Keep the software and receipt so you can enable DTS later.';
           confirm(remove?'Restore TV and uninstall?':'Restore HDMI setting?',
-            'Stop DTS and restore the saved HDMI value to '+before+', even if it changed later. Other TV settings are preserved.\n\n'+what,
+            'Stop DTS, restore '+before+' and verify all four HDMI inputs. Sources may briefly reconnect. Other TV settings stay the same.\n\n'+what,
             remove?'Restore and uninstall':'Restore',()=>change(id),remove);
         });
         break;

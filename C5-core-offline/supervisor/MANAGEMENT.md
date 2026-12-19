@@ -16,8 +16,8 @@ A failed check leaves recovery information in place. The user can retry after th
 
 1. Reinstall the matching app through Homebrew Channel. The app must query **Status** before checking eligibility for a fresh install.
 2. On detecting the existing installation, offer **Restore TV and uninstall** immediately. Do not offer to overwrite the installation record, re-enable the driver or capture the current setting as a new baseline.
-3. Stop playback if requested. When the owner is busy, show **Waiting for audio to stop** and retry the same removal operation. A stop request alone does not prove removal.
-4. Show completion only after the setting is verified and owned files are removed. Remove the app package through Homebrew Channel last. A connected HDMI source may retain the old audio offer until it rereads EDID.
+3. Stop playback if requested. When the owner is busy, show **Waiting for driver release** and retry the same removal operation. A stop request alone does not prove removal.
+4. Show completion only after verifying the saved setting and all four HDMI input profiles, then removing the owned files. Remove the app package through Homebrew Channel last. A connected HDMI source may retain the old audio offer until it rereads EDID.
 
 A compatible replacement can examine the installed program as data and match its receipt even when the UI package changed. This assumes the same supported receipt schema, module fingerprint and configuration profile. Loading a different release requires a completed restore first. There is no background package monitor.
 
@@ -36,10 +36,30 @@ flowchart TD
     H -->|Released| J[Restore the saved field and read both copies]
     J -->|Unconfirmed| K[Keep receipt and show retry]
     K --> E
-    J -->|Verified| L[Retire startup entry and remove verified files]
+    J -->|Verified| N[Check all four live EDIDs]
+    N -->|Unconfirmed| K
+    N -->|Verified| L[Retire startup entry and remove verified files]
     L -->|Unexpected contents| D
     L -->|Complete| M[Remove the app package last]
 ```
+
+## Version 0.1.9 cleanup
+
+A later C5 uninstall exposed two gaps in the earlier checks. Both decoders were stopped and muted, but the HDMI source continued to send stereo PCM at 48 kHz. The owner stayed active while the manager had focus. Leaving the app allowed release. After removal, the saved and effective model were both `TrueHD`. HDMI 1 still offered DTS and DTS-HD. The other three ports matched the original captures.
+
+### Releasing with the manager open
+
+The [release check](src/device/driver/late/local/startup.rs) recognizes a second stopped graph. The manager must be in the foreground and the request must belong to the existing driver owner. Two distinct HDMI decoders must be open, stopped and muted. One retains stereo PCM and the other has an unknown codec with zero source channels. Slot order and source port can vary. The optical path must be closed. ARC must retain the pass-through label with stereo PCM type, and eARC must be on with the same PCM type and channel count.
+
+On this graph the empty ARC output continued incrementing its underflow counter. Repeated observations require the counter and the source's audio and video InfoFrame counts to advance. A change to clock values, input generation, decoder graph, output configuration, optical counters or either checked EDID invalidates continuity. The existing 2.1-second release window still compares driver counters and the final sample. The new observation also checks the DSP reset count. This path never qualifies a new load, switches inputs or forces removal. Other release paths retain their previous underflow checks.
+
+### Verifying the TV's published formats
+
+The previous background stop could restore the model and finish without updating a source. When the app later requested removal with activation already cleared, it could skip the input refresh again. The earlier installation did not record which branch ran. In 0.1.9 the [controller](src/device/launcher/app.rs) verifies both configuration values and calls the [HDMI check](src/device/standalone/refresh.rs) on disable and uninstall, even with a cleared activation record or a compatible older receipt.
+
+All four hardware EDIDs must parse, match their physical ports, have valid checksums, contain no DTS descriptors and match a second read. A repaired input must also match its full predicted digest. The controller derives that target by reversing the known audio edit on the current profile. It preserves unrelated video and timing data. The receipt stores the original model setting. It does not archive full HDMI profiles.
+
+A background stop can verify a clean set of inputs. Only the foreground manager can refresh an eligible connected source, with an absent driver and a verified eARC path. A disconnected, unsupported or return port is never pulsed. If any port remains stale or unreadable, the app keeps the receipt and withholds completion. Keep the app installed, check the connections and retry from Manage. A source can still retain its own cached copy until it reads the TV again.
 
 ## What the installer owns
 
@@ -191,3 +211,9 @@ The app used the saved `TrueHD` value, verified all four HDMI profiles before re
 The release build passed 195 native and 193 emulated ARM tests, plus seven example tests on each architecture. Native and ARM decisions matched over 2,249 observations from 19 recordings. Both stopped at the offending observation in all 34 fault cases. The packaged UI passed 268 assertions including stale eARC changes. The eARC preference stayed on during these hardware runs.
 
 The test IPK SHA-256 is `7a41ff084b8ade1bc4abb60e9cdd4cdb2102359e46272fd06d0b3e3a819fd007`. The ARM supervisor SHA-256 is `a02af45045b79d308c37c366ff91da0558cf72d82862de0e4aeef39ad06afbd0`. The unchanged module was reproduced from its release source archive.
+
+### Version 0.1.9 validation
+
+The original HDMI 1 audio block was restored with LG's input service before installing the new IPK. HDMI 2 through 4 already matched the originals. A private replay using the four exact restored captures reproduced the stale HDMI 1 digest, rejected the stale set and rebuilt the original input byte for byte. Synthetic cases cover all return ports, every combination of stale inputs, a previously cleared activation, a failed read and a failed verification. The release tests include the measured stopped PCM graph and changes that must block a quiet release.
+
+The builder passed 206 native and 204 emulated ARMv7 tests plus seven example tests on each architecture. Both builds reproduced the previous 2,249 decisions and 34 fault rejections. The packaged UI passed 296 assertions. LG registered version 0.1.9 on the C5. All 24 package files matched the manifest, all four EDIDs still matched the original captures and the model remained `TrueHD`. The driver, managed launcher and startup entry were absent. This verified control package installation. A live enable, disable and uninstall cycle on this version remains to be tested.

@@ -16,7 +16,7 @@ pub(super) fn restore_installed() -> std::io::Result<()> {
         check(self_bytes()? == image, "controller changed")?;
         l.original(&image)
     };
-    model::restore(&read().map_err(std::io::Error::other)?, true)
+    model::restore(&read().map_err(std::io::Error::other)?)
 }
 use files::Layout;
 
@@ -193,6 +193,14 @@ fn enable(l: &Layout, mode: &str) -> Result<Value> {
     }
     Ok(json!({"state":"armed","mode":policy.name(),"startup":"requested"}))
 }
+fn restoration(r: std::io::Result<()>) -> Result<()> {
+    r.map_err(|e| match e.to_string().as_str() {
+        "HDMI restoration pending" => "HDMI restoration pending",
+        "model restoration not confirmed" => "model restoration not confirmed",
+        _ => "launcher lock or state check failed",
+    })
+}
+
 // Keep the lock through final removal. A caller can repeat this operation
 // after an ordinary package reinstall, without activating any audio code.
 fn retire_owned(
@@ -217,19 +225,17 @@ fn retire_owned(
     idle()?;
     let mut original_check = Some(revert);
     if disk(lock.request())? == Request::Disable {
-        disk(lock.retire(|| {
+        restoration(lock.retire(|| {
             let restore = original_check
                 .take()
                 .ok_or_else(|| std::io::Error::other("missing restoration"))?;
             restore()
         }))?;
     }
-    // Explicit uninstall also verifies the original key after a previous
-    // disable has already cleared the activation record.
-    if remove {
-        if let Some(check_original) = original_check {
-            disk(check_original())?;
-        }
+    // The owner may already have cleared activation while the UI was
+    // waiting. Disable, uninstall and a retry must all recheck the TV.
+    if let Some(check_original) = original_check {
+        restoration(check_original())?;
     }
     check(
         disk(lock.request())? == Request::Run && disk(lock.ready())?.is_none(),
@@ -241,7 +247,7 @@ fn retire_owned(
     }
     Ok(
         json!({"state":if remove {"removed"} else {"disabled"},"complete":true,
-        "cachedHdmiOfferMayRemain":true}),
+        "hdmiProfilesVerified":true}),
     )
 }
 fn preflight() -> Result<String> {
@@ -289,9 +295,12 @@ fn manage(args: &[String]) -> Result<Value> {
     if !l.present()? {
         if verb == "uninstall" {
             check(absent()? && owner()? == 0, "driver still present")?;
+            // An idempotent retry without a receipt can verify, never
+            // authorize a change to an unowned model or input.
+            standalone::verify_restored().map_err(|_| "HDMI restoration pending")?;
             l.remove(&app)?;
             trace::command("clear")?;
-            return Ok(json!({"state":"removed","complete":true}));
+            return Ok(json!({"state":"removed","complete":true,"hdmiProfilesVerified":true}));
         }
         check(verb == "status", "install first")?;
         let residual = l.residual()?;
@@ -327,19 +336,16 @@ fn manage(args: &[String]) -> Result<Value> {
             disk(std::env::set_current_dir(&l.root))?;
             enable(&l, &args[1])
         }
-        "disable" | "uninstall" => {
-            let activation = disk(d.status())?.is_some();
-            retire_owned(
-                d,
-                || check(absent()? && owner()? == 0, "driver still present"),
-                || model::restore(&original, activation && app == installed),
-                || {
-                    trace::command("clear")?;
-                    l.remove(&installed)
-                },
-                verb == "uninstall",
-            )
-        }
+        "disable" | "uninstall" => retire_owned(
+            d,
+            || check(absent()? && owner()? == 0, "driver still present"),
+            || model::restore(&original),
+            || {
+                trace::command("clear")?;
+                l.remove(&installed)
+            },
+            verb == "uninstall",
+        ),
         _ => Err("unsupported operation"),
     }
 }

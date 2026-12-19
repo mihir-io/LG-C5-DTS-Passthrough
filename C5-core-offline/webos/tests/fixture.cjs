@@ -44,7 +44,7 @@ function mock(init) {
     if(uri===hbc && body.id==='org.c5dts.passthrough.service') { store.root=true;return {}; }
     if(!uri.startsWith(app)||JSON.stringify(body)!=='{}') throw Error('unexpected service call');
     const method=uri.slice(app.length);
-    if(store.fail===method) return {data:{ok:false,reason:'model restoration not confirmed'}};
+    if(store.fail===method) return {data:{ok:false,reason:store.reason||'model restoration not confirmed'}};
     if(/^badgeHdmi[134]$/.test(method)) return {data:{requested:true}};
     if(method==='soundRead') return {data:{settings:{...store.settings},returnPort:2,
       link:!store.unconfirmed&&store.settings.soundOutput==='external_arc'?(store.settings.eArcSupport==='on'?'eARC':'ARC'):null}};
@@ -87,7 +87,7 @@ function mock(init) {
         if(store.wait>0) {store.wait--;store.state='disabling';return {data:{complete:false,retryAfterQuiet:true}};}
         store.mode=null;
         store.state=method==='disable'?'disabled':'not_installed';
-        return {data:{complete:true}};
+        return {data:{complete:true,hdmiProfilesVerified:!store.unverified}};
       default:throw Error('unknown operation');
     }
   }

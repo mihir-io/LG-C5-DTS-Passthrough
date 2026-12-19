@@ -58,7 +58,7 @@ pub(super) fn restore_key(
         "model restoration not confirmed",
     )
 }
-pub(super) fn restore(original: &str, refresh: bool) -> std::io::Result<()> {
+pub(super) fn restore(original: &str) -> std::io::Result<()> {
     let run = || -> Result<()> {
         system()?;
         check(owner()? == 0 && absent()?, "driver still active")?;
@@ -73,12 +73,16 @@ pub(super) fn restore(original: &str, refresh: bool) -> std::io::Result<()> {
             },
         )?;
         trace::record(Milestone::ModelRestored);
-        // Restore the saved field first, even if LG's HDMI services are
-        // unavailable. Only repair an eligible live input in the open app.
-        if refresh {
-            standalone::refresh_installed(false)?;
+        // A previous stop may already have restored the key without
+        // refreshing the hardware. Verify even after activation is cleared.
+        if standalone::verify_restored().is_ok() {
+            return Ok(());
         }
-        Ok(())
+        // Preserve the one-key recovery even on a changed firmware, but
+        // never attempt a live refresh there.
+        support::target()
+            .and_then(|()| standalone::refresh_installed(false))
+            .map_err(|_| "HDMI restoration pending")
     };
     run().map_err(std::io::Error::other)
 }

@@ -66,6 +66,12 @@ impl Tv {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Feed {
+    Idle(u64, [u64; 4]),
+    Parked(Link),
+}
+
 #[derive(Clone, PartialEq, Debug)]
 struct Quiet {
     front: String,
@@ -74,8 +80,30 @@ struct Quiet {
     offer: String,
     first: String,
     stopped: Option<Box<Frame>>,
-    // A change between any two samples restarts the release window.
-    audio_events: Option<(u64, [u64; 4])>,
+    // Only stopped graphs require supplemental HDMI transport evidence.
+    feed: Option<Feed>,
+}
+
+impl Quiet {
+    fn continues(&self, next: &Self) -> bool {
+        let (Some(Feed::Parked(a)), Some(Feed::Parked(b))) = (self.feed, next.feed) else {
+            return self == next;
+        };
+        // Only the manager's stopped PCM graph can reach this branch.
+        // Its empty ARC FIFO keeps counting, while the HDMI transport
+        // continues. A reset, stalled link or changed graph starts over.
+        if a.generation != b.generation
+            || b.audio <= a.audio
+            || b.video <= a.video
+            || next.underflow <= self.underflow
+        {
+            return false;
+        }
+        let mut projected = self.clone();
+        projected.feed = next.feed;
+        projected.underflow = next.underflow;
+        projected == *next
+    }
 }
 
 // A source can close its device but leave LG reporting the previous
@@ -132,6 +160,57 @@ fn stopped_port(f: &Frame, front: &str, release: bool, id: u64) -> Option<usize>
     (1..=4).find(|&p| driver_index(p).is_ok_and(|i| f.decoders[slot][0] == format!("HDMI_PORT{i}")))
 }
 
+// With a live PCM source behind the manager, LG can leave two open
+// HDMI slots parked, both stopped and muted. The label on the empty
+// return output remains Pass-Through even though its codec type is PCM.
+// This is a release-only case. A stream clock alone is never sufficient.
+fn parked_pcm_port(f: &Frame, front: &str, release: bool, id: u64) -> Option<usize> {
+    if front != "manager"
+        || !release
+        || id == 0
+        || f.owner != id
+        || !f.clocked()
+        || f.hdmi[2..4] != ["PCM", "48000"]
+        || !f.output(true)
+        || f.outputs.1[4..] != ["PCM", "1", "0", "0"]
+        || f.outputs.2[3..] != ["Pass-Through", "1", "2"]
+        || f.outputs.3[1..] != ["1", "2"]
+        || f.decoders.len() != 2
+    {
+        return None;
+    }
+    let slot = f
+        .decoders
+        .iter()
+        .position(|d| d[1..] == ["0", "1", "PCM", "2", "1"])?;
+    let other = &f.decoders[1 - slot];
+    let socket = |name: &str| {
+        (1..=4).find(|&p| driver_index(p).is_ok_and(|i| name == format!("HDMI_PORT{i}")))
+    };
+    let source = socket(&f.decoders[slot][0])?;
+    (other[1..] == ["0", "1", "UNKNOWN", "0", "1"] && socket(&other[0])? != source)
+        .then_some(source)
+}
+
+fn parked_sample(mut frame: Frame, feed: Link) -> Result<Quiet> {
+    let underflow = frame.underflow()?;
+    // Keep the numeric counter for monotonic comparison. All other
+    // optical/ARC fields still participate in exact frame equality.
+    frame.arc_fields["Underflow"] = Value::Null;
+    frame.begin = 0;
+    frame.end = 0;
+    frame.outputs.0 = 0;
+    Ok(Quiet {
+        front: "manager".into(),
+        state: Idle::Silent,
+        underflow,
+        offer: frame.edid.clone(),
+        first: frame.input1.clone(),
+        stopped: Some(Box::new(frame)),
+        feed: Some(Feed::Parked(feed)),
+    })
+}
+
 // The management UI can ask an existing owner to retire. It is never a
 // candidate for insertion or for a PCM route. As on Home, the placeholder
 // port reads the shared decoder graph and EDID only.
@@ -154,6 +233,32 @@ fn quiet_sample(id: u64, release: bool) -> Result<Quiet> {
     let front = foreground()?;
     let (port, hdmi) = quiet_port(&front, release, id)?;
     let mut f = Frame::read(port)?;
+    if let Some(source) = parked_pcm_port(&f, &front, release, id) {
+        f.edid = edid(source)?;
+        let start = now();
+        let link = Link::read(source)?;
+        let before = parked_sample(f, link)?;
+        sleep(95);
+        let next = Link::read(source)?;
+        check(
+            link.advances(next, now().saturating_sub(start)),
+            "PCM transport changed",
+        )?;
+        let frame = Frame::read(source)?;
+        check(
+            parked_pcm_port(&frame, &front, release, id) == Some(source),
+            "PCM graph changed",
+        )?;
+        let after = parked_sample(frame, next)?;
+        check(
+            before.continues(&after)
+                && foreground()? == front
+                && owner()? == id
+                && number("/sys/module/aud/parameters/aud_dsp_reset_count")? == 0,
+            "unconfirmed stopped PCM",
+        )?;
+        return Ok(after);
+    }
     if let Some(source) = stopped_port(&f, &front, release, id) {
         let audio_events = if f.hdmi[2] == "PCM" {
             None
@@ -177,7 +282,7 @@ fn quiet_sample(id: u64, release: bool) -> Result<Quiet> {
             offer: f.edid.clone(),
             first: f.input1.clone(),
             stopped: Some(Box::new(f)),
-            audio_events,
+            feed: audio_events.map(|(a, generation)| Feed::Idle(a, generation)),
         });
     }
     let state = idle_state(&f, port).ok_or("active decoder")?;
@@ -202,7 +307,7 @@ fn quiet_sample(id: u64, release: bool) -> Result<Quiet> {
         offer: f.edid,
         first: f.input1,
         stopped: None,
-        audio_events: None,
+        feed: None,
     })
 }
 
@@ -411,6 +516,13 @@ impl Listener {
     }
 }
 
+type Release = (Quiet, crate::Stats);
+
+fn continuous(last: Option<&Release>, next: Option<&Release>) -> bool {
+    matches!((last, next), (Some((a, stats)), Some((b, current))) if
+        stats == current && a.continues(b))
+}
+
 fn quiet_release(id: u64) -> Result<()> {
     // Do not change inputs to create a release opportunity. Loss of the
     // controller cannot make a live or ambiguous unload safe.
@@ -419,11 +531,11 @@ fn quiet_release(id: u64) -> Result<()> {
     for _ in 0..60 {
         check(owner()? == id, "driver replaced at release")?;
         let sample = release_sample(id).and_then(|q| Ok((q, counters()?))).ok();
-        if sample.is_none() || last != sample {
+        if !continuous(last.as_ref(), sample.as_ref()) {
             since = standby::awake();
         } else if standby::awake().saturating_sub(since) >= 2_100_000
             && active().is_ok()
-            && Some((release_sample(id)?, counters()?)) == sample
+            && continuous(sample.as_ref(), Some(&(release_sample(id)?, counters()?)))
         {
             return Ok(());
         }

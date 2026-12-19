@@ -123,9 +123,17 @@ const qt=k=>'[data-key="'+k+'"]';
     await start({state:'loaded',mode:'first-stream',sameRelease:false,wait:1},1280);
     await heading('Restore the TV');eq((await calls()).includes('check'),false);
     await click('uninstall');await title('Restore TV and uninstall?');await click('option1');
-    await title('Waiting for audio to stop');
+    await title('Waiting for driver release');
     await title('Audio software removed');
     eq((await calls()).filter(c=>c==='uninstall').length,2);
+    eq(await page.locator('.dialog').innerText().then(t=>t.includes('All four HDMI profiles were verified')),true);
+    for(const setup of [{fail:'uninstall',reason:'HDMI restoration pending'},{unverified:true}]) {
+      await start({state:'disabled',...setup},1280);
+      await click('nav-manage');await click('uninstall');await title('Restore TV and uninstall?');
+      await click('option1');await title('Couldn’t finish');
+      eq(await page.locator('.dialog').innerText().then(t=>t.includes('could not confirm all four HDMI profiles')),true);
+      await checkLayout();
+    }
     await start({state:'spent',mode:'power-on',fail:'uninstall'});
     await click('nav-manage');await click('uninstall');await title('Restore TV and uninstall?');
     await click('option1');await title('Couldn’t finish');
