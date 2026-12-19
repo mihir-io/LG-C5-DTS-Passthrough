@@ -40,14 +40,18 @@ fn compare(c: &Case) -> Result<Outcome> {
     let block = |l: &Layout| (l.extension + l.start)..(l.extension + l.end);
     let audio = &current[block(&live)];
     let stock = &original[block(&before)];
-    descriptors(audio)?;
+    let items = descriptors(audio)?;
     check(before.speaker == live.speaker, "changed speaker block")?;
     if audio == stock {
         return Ok(Outcome::OriginalAudio);
     }
 
     check(c.same_context, "changed connection or session")?;
-    let offer = if c.hd { Offer::Hd } else { Offer::Core };
+    let offer = if c.hd {
+        limited_offer(items).unwrap_or(Offer::Hd)
+    } else {
+        Offer::Core
+    };
     let edit = plan(c.port, &original, offer)?;
     check(
         c.published.as_ref() == Some(&edit.after),
@@ -117,6 +121,31 @@ mod tests {
                 c.published = None;
                 c.same_context = false;
                 assert_eq!(compare(&c), Ok(Outcome::Original));
+            }
+        }
+    }
+
+    #[test]
+    fn limited_hd_requires_its_own_published_digest() {
+        for n in 1..=4 {
+            for rates in [0x44, 0x54] {
+                let mut c = case(n, true);
+                let original = decode(&c.original).unwrap();
+                let (edit, image) = build(n, &original, Offer::LimitedHd(rates)).unwrap();
+                c.current = hex(&image);
+                assert_eq!(compare(&c), Err("missing or mismatched publication"));
+                c.published = Some(edit.after);
+                assert_eq!(
+                    compare(&c),
+                    Ok(Outcome::ExactCandidate {
+                        predicted: sha(&original)
+                    })
+                );
+                c.hd = false;
+                assert!(compare(&c).is_err());
+                c.hd = true;
+                c.same_context = false;
+                assert!(compare(&c).is_err());
             }
         }
     }

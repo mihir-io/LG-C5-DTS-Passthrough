@@ -54,7 +54,12 @@ fn profile_for(v: &View, p: &Port, limit: Limit) -> Profile {
     if v.model == "TrueHD" && ad == Advertised::NoDts {
         return Profile::NoDts;
     }
-    if limit == Limit::Core && matches!(ad, Advertised::CoreAndHd | Advertised::OtherHd) {
+    if limit == Limit::Core
+        && matches!(
+            ad,
+            Advertised::CoreAndHd | Advertised::OtherHd | Advertised::LimitedHd
+        )
+    {
         return Profile::HdOnCoreRoute;
     }
     if limit == Limit::Off || p.role == "pcm_or_unknown" {
@@ -73,7 +78,11 @@ fn profile_for(v: &View, p: &Port, limit: Limit) -> Profile {
             .is_some_and(|e| e.unchanged() && e.before == p.digest)
         && matches!(
             (limit, ad),
-            (Limit::Core, Advertised::Core) | (Limit::CoreAndHd, Advertised::CoreAndHd)
+            (Limit::Core, Advertised::Core)
+                | (
+                    Limit::CoreAndHd,
+                    Advertised::CoreAndHd | Advertised::LimitedHd
+                )
         )
     {
         return Profile::Matches;

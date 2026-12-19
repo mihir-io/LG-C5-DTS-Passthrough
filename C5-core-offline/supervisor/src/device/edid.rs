@@ -4,8 +4,24 @@ use super::*;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Offer {
+    Stock,
     Core,
+    // LG's measured legacy translation, retained for exact comparisons.
     Hd,
+    // New proposals use only the intersection with the receiver.
+    LimitedHd(u8),
+}
+
+impl Offer {
+    fn pair(self) -> (Option<[u8; 3]>, Option<[u8; 3]>) {
+        let core = Some([0x3d, 0x04, 0xc0]);
+        match self {
+            Self::Stock => (None, None),
+            Self::Core => (core, None),
+            Self::Hd => (Some([0x3d, 0x1e, 0xc0]), Some([0x5f, 0x7e, 7])),
+            Self::LimitedHd(rates) => (core, Some([0x5f, rates, 1])),
+        }
+    }
 }
 
 struct Layout {
@@ -148,10 +164,14 @@ impl Edit {
 // core-only output must never accept a second, HD descriptor.
 fn matches_offer(items: &[[u8; 3]], offer: Offer) -> bool {
     let sad = |code| items.iter().find(|s| s[0] >> 3 == code).copied();
-    match offer {
-        Offer::Hd => sad(7) == Some([0x3d, 0x1e, 0xc0]) && sad(11) == Some([0x5f, 0x7e, 7]),
-        Offer::Core => sad(7) == Some([0x3d, 4, 0xc0]) && sad(11).is_none(),
-    }
+    (sad(7), sad(11)) == offer.pair()
+}
+
+fn limited_offer(items: &[[u8; 3]]) -> Option<Offer> {
+    [0x44, 0x54]
+        .map(Offer::LimitedHd)
+        .into_iter()
+        .find(|o| matches_offer(items, *o))
 }
 
 /// What the selected input actually advertises, even while the controller
@@ -162,6 +182,7 @@ pub(super) enum Advertised {
     NoDts,
     Core,
     CoreAndHd,
+    LimitedHd,
     OtherCore,
     OtherHd,
     Unknown,
@@ -174,6 +195,8 @@ pub(super) fn advertised(port: usize, data: &[u8]) -> Result<Advertised> {
         Advertised::CoreAndHd
     } else if matches_offer(items, Offer::Core) {
         Advertised::Core
+    } else if limited_offer(items).is_some() {
+        Advertised::LimitedHd
     } else if items.iter().any(|s| s[0] >> 3 == 11) {
         Advertised::OtherHd
     } else if items.iter().any(|s| s[0] >> 3 == 7) {
@@ -193,29 +216,35 @@ pub(super) fn hex(data: &[u8]) -> String {
 }
 
 pub(super) fn plan(port: usize, data: &[u8], offer: Offer) -> Result<Edit> {
+    build(port, data, offer).map(|(edit, _)| edit)
+}
+
+pub(super) fn build(port: usize, data: &[u8], offer: Offer) -> Result<(Edit, Vec<u8>)> {
+    if let Offer::LimitedHd(rates) = offer {
+        check(matches!(rates, 0x44 | 0x54), "unknown HD rate subset")?;
+    }
     let l = parse(data, port)?;
     let original = &data[l.extension + l.start..l.extension + l.end];
     let entries = descriptors(original)?;
     if matches_offer(entries, offer) {
         let before = sha(data);
         let original = hex(original);
-        return Ok(Edit {
-            target: original.clone(),
-            original,
-            after: before.clone(),
-            before,
-            speaker: l.speaker,
-        });
+        return Ok((
+            Edit {
+                target: original.clone(),
+                original,
+                after: before.clone(),
+                before,
+                speaker: l.speaker,
+            },
+            data.to_vec(),
+        ));
     }
     let mut target = vec![0];
     let add = |v: &mut Vec<u8>| {
-        v.extend_from_slice(if offer == Offer::Core {
-            &[0x3d, 0x04, 0xc0]
-        } else {
-            &[0x3d, 0x1e, 0xc0]
-        });
-        if offer == Offer::Hd {
-            v.extend_from_slice(&[0x5f, 0x7e, 0x07]);
+        let (core, hd) = offer.pair();
+        for sad in [core, hd].into_iter().flatten() {
+            v.extend_from_slice(&sad);
         }
     };
     let mut inserted = false;
@@ -234,7 +263,10 @@ pub(super) fn plan(port: usize, data: &[u8], offer: Offer) -> Result<Edit> {
         add(&mut target);
     }
     target[0] = 31 + target.len() as u8;
-    descriptors(&target)?;
+    check(
+        matches_offer(descriptors(&target)?, offer),
+        "wrong generated offer",
+    )?;
     let changed = replace(data, &l, &target)?;
     let c = parse(&changed, port)?;
     check(
@@ -242,19 +274,22 @@ pub(super) fn plan(port: usize, data: &[u8], offer: Offer) -> Result<Edit> {
             && replace(&changed, &c, original)? == data,
         "EDID round trip",
     )?;
-    Ok(Edit {
-        original: hex(original),
-        target: hex(&target),
-        before: sha(data),
-        after: sha(&changed),
-        speaker: l.speaker,
-    })
+    Ok((
+        Edit {
+            original: hex(original),
+            target: hex(&target),
+            before: sha(data),
+            after: sha(&changed),
+            speaker: l.speaker,
+        },
+        changed,
+    ))
 }
 
 mod restore;
 pub(super) use restore::replay as restore_replay;
 
-fn cases<T: serde::de::DeserializeOwned>() -> Result<Vec<T>> {
+pub(super) fn cases<T: serde::de::DeserializeOwned>() -> Result<Vec<T>> {
     use std::io::Read;
     let mut raw = Vec::new();
     std::io::stdin()

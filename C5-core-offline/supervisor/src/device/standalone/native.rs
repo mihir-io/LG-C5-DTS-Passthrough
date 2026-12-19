@@ -8,11 +8,13 @@ fn eligible(v: &View) -> bool {
         && v.output.route == Route::Earc
         && v.output.confirmed
         && v.output.hd
+        && v.output.receiver.measured_pair
         && v.output.sink.is_some()
 }
 
 fn offered(p: &Port) -> bool {
     p.present
+        && p.advertised == edid::Advertised::CoreAndHd
         && p.role == "already_published"
         && p.edit
             .as_ref()
@@ -338,6 +340,10 @@ mod tests {
             transport: true,
             output: Output {
                 route: Route::Earc,
+                receiver: Receiver {
+                    measured_pair: true,
+                    ..Receiver::default()
+                },
                 sink: Some(n % 4 + 1),
                 core: true,
                 hd: true,
@@ -413,7 +419,7 @@ mod tests {
             assert!(!ready(&w));
             assert!(match_input(&w, &f).is_none());
         }
-        for i in 0..8 {
+        for i in 0..10 {
             let (mut v, mut f) = sample(4);
             match i {
                 0 => v.output.hd = false,
@@ -423,6 +429,8 @@ mod tests {
                 4 => f.outputs.2[2] = "1".into(),
                 5 => f.edid.clear(),
                 6 => f.decoders.push(f.decoders[0].clone()),
+                7 => v.output.receiver.measured_pair = false,
+                8 => v.ports[0].advertised = edid::Advertised::LimitedHd,
                 _ => v.model = "TrueHD".into(),
             }
             assert!(match_input(&v, &f).is_none());

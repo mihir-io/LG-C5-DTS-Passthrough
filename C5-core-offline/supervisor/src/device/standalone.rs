@@ -3,14 +3,18 @@
 //! publication on a non-foreground input.
 use super::*;
 mod exercise;
+mod generate;
 mod native;
 mod policy;
+mod receiver;
 use edid::{Edit, Offer};
 pub(super) use exercise::{exercise, release_guard};
+pub(super) use generate::replay as generate_replay;
 pub(super) use native::{listen, prepare, rehearsal};
 pub(super) use policy::replay;
+use receiver::Receiver;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Route {
     Earc,
@@ -23,6 +27,7 @@ enum Route {
 struct Output {
     route: Route,
     sink: Option<usize>,
+    receiver: Receiver,
     core: bool,
     hd: bool,
     // A receiver which doesn't report DTS and an optical receiver both
@@ -38,6 +43,7 @@ fn output(s: &Value, a: &Value, m: &Value, levels: &[u8; 4]) -> Result<Output> {
     let mut out = Output {
         route: Route::Suspend,
         sink: None,
+        receiver: Receiver::default(),
         core: false,
         hd: false,
         confirmed: false,
@@ -62,29 +68,18 @@ fn output(s: &Value, a: &Value, m: &Value, levels: &[u8; 4]) -> Result<Output> {
         Some("ARC") => false,
         _ => return Ok(out),
     };
-    let mut core = false;
-    let mut hd = false;
-    let caps = s["advancedEarcCapability"]
-        .as_array()
-        .ok_or("receiver capabilities unavailable")?;
-    for c in caps {
-        let b = decode(c["hexSAD"].as_str().ok_or("receiver SAD missing")?)?;
-        check(
-            b.len() == 3 && b[0] < 128 && b[1] != 0 && b[1] < 128,
-            "receiver SAD",
-        )?;
-        match b[0] >> 3 {
-            7 if b[0] & 7 >= 5 && b[1] & 4 != 0 && b[2] >= 0xc0 => core = true,
-            // The measured LG translation is wider than the receiver's raw
-            // SAD. Do not extrapolate that translation to another pair.
-            11 if b == [0x5f, 0x54, 0x01] => hd = true,
-            _ => (),
-        }
-    }
+    let receiver = if !enhanced && s["advancedEarcCapability"].is_null() {
+        Receiver::default()
+    } else {
+        Receiver::parse(&s["advancedEarcCapability"])?
+    };
+    out.receiver = receiver;
     out.route = if enhanced { Route::Earc } else { Route::Arc };
-    out.core = core || !enhanced;
-    out.confirmed = core;
-    out.hd = enhanced && hd && caps.iter().any(|c| c["hexSAD"] == "3e1fc0");
+    out.core = receiver.core_48 || !enhanced;
+    // A regular ARC connection can leave the previous eARC report in
+    // place. Keep the rows for diagnostics only until independently verified.
+    out.confirmed = enhanced && receiver.core_48;
+    out.hd = enhanced && receiver.core_48 && receiver.ma_rates.is_some();
     Ok(out)
 }
 
@@ -187,7 +182,19 @@ impl Inputs<'_> {
         } else if !o.core {
             "unsupported_sink"
         } else {
-            let edit = edid::plan(number, data, if o.hd { Offer::Hd } else { Offer::Core })?;
+            // Keep the historical LG profile recognizable for the bounded
+            // experiment. Other receivers must never inherit that expansion.
+            let offer = if o.hd
+                && o.receiver.measured_pair
+                && port.advertised != edid::Advertised::LimitedHd
+            {
+                Offer::Hd
+            } else if o.hd {
+                Offer::LimitedHd(o.receiver.ma_rates.ok_or("missing HD evidence")?)
+            } else {
+                Offer::Core
+            };
+            let edit = edid::plan(number, data, offer)?;
             // The input's checksum-verified EDID is authoritative. A
             // disabled or stale cache entry cannot justify pulsing HPD.
             if edit.unchanged() {

@@ -48,6 +48,7 @@ fn select(v: &View) -> Result<&Port> {
             && v.transport
             && v.output.route == Route::Earc
             && v.output.hd
+            && v.output.receiver.measured_pair
             && v.output.confirmed,
         "inactive test route",
     )?;

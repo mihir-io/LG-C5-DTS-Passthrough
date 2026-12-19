@@ -11,6 +11,7 @@ The [Rust observer](src/device/standalone.rs) reads LG's foreground, digital sou
 | `--c5-watch` | Read-only observation until stopped. No stdin, workstation heartbeat, global deadline, input selection, settings changes or module load. Reports a change, then reports when it settles. |
 | `--c5-survey` | Five samples from the same observer. Requires stability at the end. |
 | `--c5-edid-replay` | Offline calculations only. Reads a bounded JSON array of captures with a socket number, hex data and an HD choice. It performs no hardware operations. |
+| `--c5-generate-replay` | [Offline first-offer planning](GENERATION.md) from a saved LG proposal, a stock image and two observations. Produces a receiver-limited image or defers. No TV I/O. |
 | `--c5-route-replay` | Offline stream of recorded or simulated input changes. Uses the same route assessment as the read-only watcher. |
 | `--c5-restore-replay` | Offline comparison of current and original input profiles. Returns a classification and, when possible, a predicted digest. No hardware access or publication. |
 | `--c5-edid-audit` | Checks the measured setup and exercises a separate recovery process with no EDID writes. |
@@ -69,7 +70,7 @@ The restoration input is a JSON array of up to 48 comparisons and 64 KiB total. 
 
 The [comparison](src/device/edid/restore.rs) checks the original and current CTA structures, socket address, speaker block, exact descriptor list and round trip. It only considers baselines without DTS. An unchanged full image returns `original`. An unchanged audio block under a different layout returns `original_audio`. A verified previous offer can produce `exact_candidate` or `changed_layout_review`. The latter computes a hypothetical digest using the current video layout. All remaining cases return a conflict or input error. **No case returns bytes to publish or authorizes a write.**
 
-### Offline validation of this revision
+### Earlier standalone validation
 
 The Linux builder passed 77 supervisor tests and six packet example tests, formatting and Clippy with warnings denied. Its native executable and the 32-bit ARM release under emulation agreed byte for byte on the following inputs.
 
@@ -84,6 +85,8 @@ The Linux builder passed 77 supervisor tests and six packet example tests, forma
 Both releases also rejected empty, oversized, unexpected-field and incomplete route inputs. The simulated hour advanced recorded timestamps. No linked device was put to sleep or woken. These checks establish controller behavior on supplied data. They leave real suspend and wake timing, long playback, automatic repair and boot installation untested.
 
 ## Deriving a profile
+
+The table describes the original C5 trial. [Receiver-limited generation](GENERATION.md) derives a separate proposal before publication and recognizes more receiver descriptions. The read-only observer understands both HD offers. The bounded live trial still requires the original measured pair and LG's original broad offer. A regular ARC observation alone cannot confirm receiver support even if the previous eARC report is present.
 
 The [EDID editor](src/device/edid.rs) checks the complete 256 or 512 bytes, checksums, one CTA extension, physical socket address, audio block, speaker layout, timing area and capacity. It preserves other data blocks and detailed timings, updates the CTA offset and checksum and requires an exact reverse transformation. It rejects ambiguous inputs and more than 19 bytes in LG's audio block. Reapplying the same choice gives the same bytes.
 

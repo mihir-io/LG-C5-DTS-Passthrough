@@ -55,6 +55,26 @@ fn every_source_and_return_port_permutation() {
 }
 
 #[test]
+fn independent_receiver_only_accepts_an_offer_with_matching_limits() {
+    for (sad, limited) in [("5F5403", "5f5401"), ("5f4401", "5f4401")] {
+        let capture = |audio: &str| {
+            let mut c = source(4, 1);
+            c.state["advancedEarcCapability"] = json!([{"hexSAD":sad},{"hexSAD":"3D04C0"}]);
+            c.ports[3] = edid_for(4, audio);
+            c
+        };
+        let view = capture(HD).view().unwrap();
+        assert!(view.output.hd && !view.output.receiver.measured_pair);
+        assert_eq!(assess(&view, true).state, State::WaitingForProfile);
+        let audio = format!("320f7f071507505706003d04c0{limited}675400");
+        assert_eq!(inspect(capture(&audio)).state, State::TransportPresent);
+        let mut c = capture(&audio);
+        c.state["arcActivation"] = json!("ARC");
+        assert_eq!(inspect(c).inputs[3], Profile::HdOnCoreRoute);
+    }
+}
+
+#[test]
 fn inactive_profile_waits_then_needs_a_real_driver_readback() {
     let pending = |front| {
         let mut c = source(front, 2);

@@ -19,7 +19,8 @@ fn changes_disarm_hd_before_the_next_proposal() {
         m["soundOutput"] = json!("external_arc");
         s["arcActivation"] = json!("ARC");
         let o = output(&s, &a, &m, &[1; 4]).unwrap();
-        assert!(o.core && !o.hd && o.confirmed);
+        assert!(o.core && !o.hd && !o.confirmed);
+        assert!(o.receiver.core_48 && o.receiver.hd_present);
         s["arcActivation"] = json!("eARC");
         assert!(output(&s, &a, &m, &[1; 4]).unwrap().hd, "cycle {i}");
     }
