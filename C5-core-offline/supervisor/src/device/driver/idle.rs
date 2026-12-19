@@ -5,7 +5,8 @@ use guard::{armed, armed_guard, await_release, receive, say};
 
 const RESET: &str = "/sys/module/aud/parameters/aud_dsp_reset_count";
 // Observed on an unmodified C5 when its empty fourth input was selected.
-const SELECTED4: &str = "91b81df1ea9085f68474ff7f65c173d9b3bdf060c9e7850d8365d3b7dc2fda7d";
+pub(super) const SELECTED4: &str =
+    "91b81df1ea9085f68474ff7f65c173d9b3bdf060c9e7850d8365d3b7dc2fda7d";
 
 fn stock_controls(fourth: &str, controls: &Value) -> bool {
     let secondary = "2c0f7f07150750570600670400";
@@ -23,7 +24,7 @@ fn stock_controls(fourth: &str, controls: &Value) -> bool {
     controls.as_array() == Some(&expected)
 }
 
-fn health() -> Result<()> {
+pub(super) fn health() -> Result<()> {
     let job = command(
         "/bin/systemctl",
         &[
@@ -60,7 +61,7 @@ fn empty_fixture(pins: [u8; 2], menu: &[String; 5]) -> bool {
     // Pass Through to test an empty input, or admit Auto for playback.
     pins == [0, 1] && menu == &["external_arc", "auto", "on", "bitstream", "bitstream"]
 }
-fn stock(allow_empty_input: bool) -> Result<Snapshot> {
+pub(super) fn stock(allow_empty_input: bool) -> Result<Snapshot> {
     compatible()?;
     health()?;
     let s = Snapshot::capture(true)?;
@@ -170,7 +171,7 @@ fn idle_graph(clock: &str, output: &str) -> bool {
         && output.starts_with("output3 type=3 ")
         && (output.contains(" on=1 edge=1 ") || output.contains(" on=1 edge=0 "))
 }
-fn proof(events: &[String]) -> Result<String> {
+pub(super) fn proof(events: &[String]) -> Result<String> {
     let rows = audit_rows(events)?;
     for name in ["hdmi adec0 codec@", "hdmi adec1 codec@"] {
         check(stopped(one(&rows, name)?), "decoder active in audit")?;

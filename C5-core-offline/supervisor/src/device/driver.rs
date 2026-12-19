@@ -7,6 +7,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 pub(super) mod idle;
+pub(super) mod late;
 const DRIVER: &str = "earc_route-5.4.ko";
 const IMAGE: &str = "3781a20533591f38c6e2565b89db7c4bd36d368e19b2c532d1afe850b2b7c438";
 // Pinned after the eight stock ELF verifications. Require exact files on this

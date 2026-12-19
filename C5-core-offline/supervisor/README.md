@@ -4,6 +4,8 @@ One Rust executable handles observations, audio decisions, driver control and re
 
 The [standalone modes](STANDALONE.md) include read-only observation, an isolated EDID publication experiment and a bounded eARC playback trial. The playback trial lets LG generate the profiles and makes its decisions on the TV with standard input closed. It runs from RAM. Nothing starts at boot.
 
+The separate [late-loading experiment](DECODER-RETRY.md#hardware-trial) recovered a continuous DTS core stream and a DTS-HD MA stream rejected before driver insertion. Both needed a single audio output reevaluation after decoder start. This test requires an external source controller and a guarded temporary model change. Normal supervision never runs this retry automatically.
+
 The workstation still operates the external sources and simulates remote input selections in the lab. The playback trial temporarily changes a **flash-backed** LG model setting and may cycle eARC to refresh LG's profiles. Independent guards restore the test state after normal expiry or an ordinary failure. Loss of power or a kernel hang can prevent recovery.
 
 ## Build and check

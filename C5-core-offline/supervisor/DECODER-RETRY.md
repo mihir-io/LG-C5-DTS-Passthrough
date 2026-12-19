@@ -2,9 +2,9 @@
 
 LG C5 · webOS 25 · firmware 33.31.69 · 19 December 2026
 
-**The saved C5 kernel can start a previously rejected DTS or DTS-HD stream on the existing audio decoder connection.** The tested order was to select the codec again, start the decoder, then let the output route run with the decoder active. No HDMI service restart, new EDID, input reconnection or video operation was part of this replay. The output route was a separate input to the experiment. Whether LG initiates that last step automatically on the TV remains open.
+**The running C5 recovered both DTS core and DTS-HD MA on eARC after it had rejected the first decoder request.** Each stream kept running on the same HDMI input. Loading the driver left the decoder stopped. Selecting the codec again and starting the decoder left the output on PCM. A single reapplication of the existing eARC output selection completed each recovery. The HDMI service kept the same process and activation time.
 
-The TV inspection was read-only. The analysis used the installed ARM32 HDMI components, the saved ARM64 kernel and the [resident audio rules](../resident/README.md). No trial loaded a driver during live DTS playback. The source, DSP, mixer connections, callback delivery and time ordering were simulated. No automatic retry is enabled in the supervisor.
+The original analysis used the installed ARM32 HDMI components, the saved ARM64 kernel and the [resident audio rules](../resident/README.md). The replay modeled the source, DSP, mixer connections, callback delivery and timing. The separate [hardware trial](#hardware-trial) tested the resulting prediction with real HDMI input. Both samples were silent. This experiment is isolated from ordinary supervision. No automatic retry or boot job is enabled.
 
 ## Which failure are we recovering?
 
@@ -46,7 +46,7 @@ LG uses different numbering at each layer. These values describe the two cases t
 A failed start can leave the service and the driver with different views of the same decoder.
 
 * In the unshared element path, `Element::Base::start` sets its status to `0x30` before calling the audio implementation. Success advances it to `0x31`. The error path can return with `0x30` still set. `ElementController::bStarted` treats both values as started. An ordinary second start can therefore be skipped.
-* The decoder's internal polling state can still reach 3 on the failed HDMI path. While the element remains open, its thread can continue reading the slot's information. LG has paths to notify the service and the audio sink of changed information. Whether those notifications restore bypass after a late start requires hardware evidence.
+* The decoder's internal polling state can still reach 3 on the failed HDMI path. While the element remains open, its thread can continue reading the slot's information. LG has paths to notify the service and the audio sink of changed information. Neither live run showed an automatic bypass match during the observation after Start.
 * In the replay, the controller's stop step moved the element out of the started states even when the kernel reported that the decoder was already stopped. The codec-change branch continued to supply the codec and request start. This observation does not establish how the complete service handles an error or a simultaneous input change.
 
 I found no decoder retry endpoint in the installed HDMI, audio or audio-output service declarations. The HDMI mute method handles mute ownership, the multi-audio method selects left/right output and the examined properties path goes to video diagnostics. The internal action name alone does not make it a callable webOS service method.
@@ -69,12 +69,46 @@ The 112 retries and eight fresh starts made 120 kernel cases. The successful seq
 
 **A successful return code is weak evidence.** In 12 extra fault cases, the model failed one connection at the decoder, renderer or mixer. Selection, start and output controls still returned success with a missing link. The resident driver's HDMI policy can provisionally accept a format event before a route match. Neither that event alone nor a started flag demonstrates working audio. Prior live DTS runs also showed `CurCodec=UNKNOWN` while the driver and receiver were working.
 
-## Next hardware experiment
+## Hardware trial
 
-1. Use an already authorized DTS-capable model, a known eARC receiver and a continuous silent test stream with independent evidence the source is still sending packets. Establish the same open, stopped decoder and a fresh rejection before activation. The [idle startup trial](IDLE-STARTUP.md) did not exercise these conditions.
-2. Leave the source and video untouched. After the driver self-tests, recheck input, session ownership, output, receiver capabilities and the decoder. If LG has already recovered, skip the retry. Abort on an ambiguous slot, stale signal, a concurrent change or an unsupported route.
-3. Prefer a verified request through LG's audio controller. No safe external entry point has been demonstrated. A lower-level experiment would need a separate guard for ownership, races, mute and rollback. A pair of mixer writes cannot maintain LG's service state on its own.
-4. Observe whether LG reselects the output on its own before evaluating a separate audio route request. Confirm the same decoder, correct input properties, advancing DSP counters, matched bypass, fresh matching output status and expected mute state. Check return to PCM on a normal stream stop.
-5. Limit recovery to a single attempt for the interrupted startup stream. Leave subsequent codec changes to LG. Do not introduce a periodic restart, toggle the EDID or force unmute.
+The [Rust guard](src/device/driver/late.rs) runs only in an explicit laboratory mode on this C5. The same build passed 112 Rust tests and the C5 reproduced 2,249 reference decisions. A separate rehearsal exercised the model guard on stock settings before either stream. The [idle startup trial](IDLE-STARTUP.md) covered initialization with no audio.
 
-This investigation covers eARC. The resident driver and supervisor retain their existing [ARC and Optical limits](../resident/README.md). An audio retry cannot resolve a source that read a stale EDID and never sent DTS.
+### Isolate the missed decoder request
+
+1. Begin on HDMI 1 with stock PCM. Record controller identity, audio configuration, receiver capabilities, HDMI profiles and database fingerprints. Arm an independent model guard. Select HDMI 3 once and establish a PCM control there. The physical input is specific to this fixture. The guard resolves the decoder slot from the input binding and verifies it independently through ALSA.
+2. Set only `tv.model.edidType` to `TrueHD+dts` through LG for both runs together. Confirm the expected database change and unchanged input profiles. The selected HDMI profile still omitted DTS. The controlled source deliberately sent a verified silent bitstream anyway. This separates LG's permission to request DTS from the player's choice based on the EDID.
+3. Start each encoded stream with the module absent. Require live HDMI audio and clock, the expected codec and carrier, a unique stopped and muted slot, a fresh rejection for that codec and a failed Start for that slot within 150 ms. In both trials LG used decoder 0. The other decoder stayed stopped.
+4. Run the self-releasing diagnostic, verify the original state and confirm the same source is advancing. Let an independent guard load the active driver in RAM. Observe for 810 ms before considering a retry. The controller checks the source again before each individual audio request. A stale receipt, existing route match, unexpected status, different slot or changed configuration prevents the corresponding write.
+5. For the still-rejected stream, request the known codec and Start once. Wait 1.25 s. Only if there is one input start, no match, no accepted status and the exact known fallback selection, reapply the existing `Sndout EARC Outputtype` once. This asks the audio output path to evaluate the now-running decoder. It leaves the eARC support setting and Digital Sound Output menu untouched. The controller sends no explicit Stop or unmute.
+
+### Observed sequence
+
+| Evidence | DTS core | DTS-HD MA |
+|---|---|---|
+| Stock rejection and failed start | Codec 48, slot 0 | Codec 51, slot 0 |
+| After loading the driver | Stopped, muted | Stopped, muted |
+| After codec selection and Start | Running, muted, PCM, no bypass match | Running, muted, PCM, no bypass match |
+| After reevaluating the output | One match, DSP bypass `dts`, status 5 | One match, DSP bypass `dts_hd_ma`, status 7 |
+| C5 non-PCM eARC callback | 48 kHz, two carrier channels | 192 kHz, eight carrier channels |
+| Rejection to output callback | 6.239 s | 6.448 s |
+| Bypass match to output callback | 34.5 ms | 110.1 ms |
+| Source blocks at six progress checks | 62, 104, 167, 188, 230, 314 | 35, 85, 137, 158, 212, 309 |
+| Output underflow counter before refresh, first and last stable samples | 634 → 646 → 646 | 1198 → 1202 → 1202 |
+
+Times use the C5 kernel log for one run per format. The long intervals include diagnostic insertion and removal, deliberate waits, readbacks and source acknowledgments. The shorter intervals measure only the last part of the audio path. Neither measures audible delay or predicts boot performance. Carrier channel counts describe transport framing. They do not reveal the speaker layout.
+
+The C5 DSP first reported each codec on its main path. The bypass event appeared only after output reevaluation. In each run decoder 0 then reported running and unmuted, with `Pass-Through` on the return path. Underflows increased around the transition and stayed flat across eight checks spaced about 200 ms apart after a 950 ms settling interval. Both runs retained `CurCodec=UNKNOWN`. The source reported continuing writes and the same EDID in 19 samples per stream. The guard checked the codec-specific callback, route match, override and input start independently. There was no direct eARC capture, DSP byte count or listening test.
+
+### Cleanup and visual impact
+
+Only after verifying the output did the source switch to PCM. The TV reacquired PCM before each driver removal. A second guard restored `TrueHD` after the second run. Both configuration database hashes and the on-disk EDID cache matched their originals. HDMI 1 was selected again with 48 kHz PCM and an unmuted decoder. There was no DSP reset. The three guarded service identities stayed fixed and the six monitored services retained their PIDs with zero restarts.
+
+LG presented its normal full stock HDMI 3 profile when that input was selected. The previous idle capture had a reduced profile on that port. The source independently read the full stock profile after cleanup. No custom EDID was published, no eARC toggle was issued and no startup files were installed. Only the temporary model change and its restoration requested writes to the configuration database. A power cut or frozen kernel could defeat the temporary rollback.
+
+The input switches bracketed the experiment. Neither recovery requested a video change, HDMI renegotiation, service restart or source reopen. The source kernel log showed no display event in the test window. The C5 had a recurring HDMI receiver warning roughly every seven seconds that continued after cleanup. There was no correlated video reset in the retained log. The display was blanked and no frames were recorded, so a short flicker cannot be excluded.
+
+### Implications for startup
+
+A later supervisor could check once after its driver becomes ready and act only on an already-rejected live stream. A working stream or an ambiguous, stale or changed signal should be left alone. The lab relies on a cooperative source for proof of progress. Standalone operation still needs a reliable TV-local substitute, a check for concurrent LG route changes, and cold-start and resume tests with normal playback. The readbacks and writes do not form an atomic transaction with LG.
+
+The test covers eARC on an already booted TV. It does not establish the earliest EDID, automatic player selection, a startup timing guarantee, regular ARC or Optical recovery. A player that chose PCM or Dolby may continue sending that format. The existing [ARC and Optical limits](../resident/README.md) still apply.
