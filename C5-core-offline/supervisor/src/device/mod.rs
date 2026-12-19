@@ -383,11 +383,16 @@ pub(super) fn run(mode: &str) -> Result<()> {
         "--c5-rejoin-once" => driver::late::local::once(),
         "--c5-rejoin-trial" => driver::late::local::trial(false),
         "--c5-rejoin-secondary" => driver::late::local::trial(true),
-        "--c5-rejoin-guard" => driver::late::local::restore(false),
-        "--c5-rejoin-driver" => driver::late::local::hold(false),
+        "--c5-rejoin-guard" => driver::late::local::restore(driver::late::local::Trial::Short),
+        "--c5-rejoin-driver" => driver::late::local::hold(driver::late::local::Trial::Short),
         "--c5-endurance" => driver::late::local::endurance(),
-        "--c5-endurance-guard" => driver::late::local::restore(true),
-        "--c5-endurance-driver" => driver::late::local::hold(true),
+        "--c5-endurance-guard" => {
+            driver::late::local::restore(driver::late::local::Trial::Endurance)
+        }
+        "--c5-endurance-driver" => driver::late::local::hold(driver::late::local::Trial::Endurance),
+        "--c5-standby" => driver::late::local::standby(),
+        "--c5-standby-guard" => driver::late::local::restore(driver::late::local::Trial::Standby),
+        "--c5-standby-driver" => driver::late::local::hold(driver::late::local::Trial::Standby),
         "--c5-late-model" => driver::late::model_hold(),
         "--c5-late-core" => driver::late::hold(false),
         "--c5-late-hd" => driver::late::hold(true),

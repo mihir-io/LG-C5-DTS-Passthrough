@@ -57,7 +57,12 @@ impl Guard {
         let m = self
             .rx
             .recv_timeout(Duration::from_millis(ms))
-            .map_err(|_| "guard timeout")?;
+            .map_err(|e| match e {
+                std::sync::mpsc::RecvTimeoutError::Timeout => "guard timeout",
+                std::sync::mpsc::RecvTimeoutError::Disconnected => {
+                    "guard exited without acknowledgement"
+                }
+            })?;
         check(m == label, "guard reply")
     }
     pub fn send(&mut self, line: &str) -> Result<()> {
@@ -89,9 +94,18 @@ pub(super) fn await_release(
     hard: u64,
     period: u64,
 ) -> &'static str {
+    await_clock(rx, start, hard, period, now)
+}
+pub(super) fn await_clock(
+    rx: &Receiver<String>,
+    start: u64,
+    hard: u64,
+    period: u64,
+    clock: impl Fn() -> u64,
+) -> &'static str {
     let mut deadline = start + period;
     loop {
-        let t = now();
+        let t = clock();
         if t >= hard {
             return "hard";
         }
@@ -100,7 +114,13 @@ pub(super) fn await_release(
         }
         match rx.recv_timeout(Duration::from_micros(hard.min(deadline) - t)) {
             Ok(x) if x == "release" => return "release",
-            Ok(x) if x == "tick" && now() < deadline && now() < hard => deadline = now() + period,
+            Ok(x) if x == "tick" => {
+                let at = clock();
+                if at >= deadline || at >= hard {
+                    return "invalid";
+                }
+                deadline = at + period
+            }
             Ok(_) => return "invalid",
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return "lost",
             Err(_) => continue,

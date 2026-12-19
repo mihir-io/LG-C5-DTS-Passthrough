@@ -3,6 +3,33 @@
 use super::*;
 mod endurance;
 mod evidence;
+mod standby;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::device) enum Trial {
+    Short,
+    Endurance,
+    Standby,
+}
+impl Trial {
+    fn wait(self, rx: &Receiver<String>, driver: bool) -> &'static str {
+        let period = if driver { 21_000_000 } else { 68_000_000 };
+        let limit = match (self, driver) {
+            (Trial::Standby, true) => 240_000_000,
+            (Trial::Standby, false) => 355_000_000,
+            (Trial::Endurance, true) => endurance::DRIVER_LIMIT,
+            (Trial::Endurance, false) => endurance::MODEL_LIMIT,
+            (Trial::Short, true) => 49_000_000,
+            (Trial::Short, false) => 161_000_000,
+        };
+        if self == Trial::Standby {
+            let t = standby::awake();
+            guard::await_clock(rx, t, t + limit, period, standby::awake)
+        } else {
+            let t = now();
+            await_release(rx, t, t + limit, period)
+        }
+    }
+}
 use evidence::{classify, pid, rejection_time, session, slot_for, stopped, Link};
 
 pub(super) struct Proof {
@@ -148,30 +175,41 @@ fn idle_state(f: &Frame, port: usize) -> Option<Idle> {
         .position(|d| d[0] == name && d[1..4] == ["1", "0", "PCM"] && d[5] == "1")?;
     (f.decoders[1 - i][1] == "0").then_some(Idle::Pcm(i))
 }
-fn stable_idle(port: usize, id: u64) -> Result<bool> {
+fn stable_idle(port: usize, id: u64, trial: Trial) -> Result<bool> {
     let mut last = None;
     let mut since = now();
-    for _ in 0..32 {
+    // LG can open PCM and issue two more route callbacks after wake.
+    // A quiet decoder alone did not exclude this last route operation.
+    let wake = trial == Trial::Standby;
+    let quiet = if wake { 2_100_000 } else { 1_100_000 };
+    let read = || -> Result<_> {
         let f = Frame::read(port)?;
         check(f.owner == id, "release owner")?;
-        let state = idle_state(&f, port);
+        let stats = if wake { Some(counters()?) } else { None };
+        Ok(idle_state(&f, port).map(|s| (s, stats)))
+    };
+    for _ in 0..if wake { 52 } else { 32 } {
+        let state = read()?;
         if state.is_none() || last != state {
             since = now();
-        } else if now() - since >= 1_100_000 && foreground()? == port.to_string() {
-            return Ok(true);
+        } else if now() - since >= quiet && foreground()? == port.to_string() {
+            if read()? == state {
+                return Ok(true);
+            }
+            since = now();
         }
         last = state;
         sleep(125);
     }
     Ok(false)
 }
-fn settle(port: usize, id: u64, fixture: bool) -> Result<()> {
-    if stable_idle(port, id)? {
+fn settle(port: usize, id: u64, trial: Trial) -> Result<()> {
+    if stable_idle(port, id, trial)? {
         return Ok(());
     }
     // The measured test fixture can return to the other idle input in
     // an emergency. Autonomous invocation never selects another source.
-    if (fixture || std::env::var_os("C5_TRIAL_IDENTITY").is_some())
+    if (trial != Trial::Short || std::env::var_os("C5_TRIAL_IDENTITY").is_some())
         && foreground()? == port.to_string()
         && owner()? == id
         && matches!(port, 1 | 3)
@@ -179,7 +217,7 @@ fn settle(port: usize, id: u64, fixture: bool) -> Result<()> {
         let other = if port == 1 { 3 } else { 1 };
         profile::launch(other)?;
         sleep(1650);
-        if stable_idle(usize::from(other), id)? {
+        if stable_idle(usize::from(other), id, trial)? {
             return Ok(());
         }
     }
@@ -188,7 +226,7 @@ fn settle(port: usize, id: u64, fixture: bool) -> Result<()> {
 
 // Only this child loads or releases the pinned image. It independently
 // reconstructs the same rejection and socket, even if its parent dies.
-pub(in crate::device) fn hold(long: bool) -> Result<()> {
+pub(in crate::device) fn hold(trial: Trial) -> Result<()> {
     let rx = receive(std::io::stdin())?;
     compatible()?;
     idle::health()?;
@@ -216,18 +254,12 @@ pub(in crate::device) fn hold(long: bool) -> Result<()> {
     p.check_stopped(&s)?;
     p.fresh(&s)?;
     with_driver(&original, |id| {
-        let begin = now();
         let reason = if say("active").is_ok() {
-            let limit = if long {
-                endurance::DRIVER_LIMIT
-            } else {
-                49_000_000
-            };
-            await_release(&rx, begin, begin + limit, 21_000_000)
+            trial.wait(&rx, true)
         } else {
             "lost"
         };
-        settle(p.port, id, long)?;
+        settle(p.port, id, trial)?;
         check(reason == "release", "autonomous guard expired")
     })?;
     say("removed")
@@ -309,7 +341,7 @@ fn listen(p: &Proof, s: &Snapshot, id: u64, g: &mut Guard) -> Result<()> {
     }
 }
 
-fn recover(s: &Snapshot, p: &Proof, resident: Option<&mut Guard>) -> Result<()> {
+fn recover(s: &Snapshot, p: &Proof, resident: Option<(&mut Guard, Trial)>) -> Result<()> {
     p.context(s, 0)?;
     p.progress(s, 0, "audit")?;
     p.check_stopped(s)?;
@@ -317,10 +349,10 @@ fn recover(s: &Snapshot, p: &Proof, resident: Option<&mut Guard>) -> Result<()> 
     report(
         &json!({"standalone":true,"rejection_us":p.rejected,"at":now(),"port":p.port,"codec":p.sig.name,"slot":p.slot}),
     )?;
-    let mut g = armed_guard(if resident.is_some() {
-        "--c5-endurance-driver"
-    } else {
-        "--c5-rejoin-driver"
+    let mut g = armed_guard(match resident.as_ref().map(|x| x.1) {
+        Some(Trial::Standby) => "--c5-standby-driver",
+        Some(Trial::Endurance) => "--c5-endurance-driver",
+        _ => "--c5-rejoin-driver",
     })?;
     let outcome = (|| {
         g.send(&p.ticket(s)?)?;
@@ -341,15 +373,23 @@ fn recover(s: &Snapshot, p: &Proof, resident: Option<&mut Guard>) -> Result<()> 
             base: s,
             since,
         };
-        if let Some(profile) = resident {
-            return crate::device::live::supervise(s, id, since, profile, &mut g, |engine| {
+        if let Some((profile, trial)) = resident {
+            crate::device::live::supervise(s, id, since, profile, &mut g, |engine| {
                 attempt.work()?;
                 engine.beat()?;
                 report(
                     &json!({"recovered":p.sig.name,"port":p.port,"id":id,"at":now(),"slot":p.slot,"resident":true}),
                 )?;
-                endurance::monitor(engine, p)
-            });
+                if trial == Trial::Standby {
+                    p.context(s, id)
+                } else {
+                    endurance::monitor(engine, p)
+                }
+            })?;
+            if trial == Trial::Standby {
+                standby::monitor(s, p, id, profile, &mut g)?;
+            }
+            return Ok(());
         }
         attempt.work()?;
         g.send("tick")?;
@@ -427,17 +467,11 @@ fn release_settings(base: &Snapshot) -> Result<()> {
         "post-release profiles",
     )
 }
-pub(in crate::device) fn restore(long: bool) -> Result<()> {
+pub(in crate::device) fn restore(trial: Trial) -> Result<()> {
     let base = setup_baseline()?;
     let rx = receive(std::io::stdin())?;
     armed(&rx)?;
-    let t = now();
-    let limit = if long {
-        endurance::MODEL_LIMIT
-    } else {
-        161_000_000
-    };
-    let _ = await_release(&rx, t, t + limit, 68_000_000);
+    let _ = trial.wait(&rx, false);
     release_settings(&base)?;
     say("restored")
 }
@@ -479,6 +513,7 @@ pub(in crate::device) fn rehearse() -> Result<()> {
     let g = armed_guard("--c5-rejoin-guard")?;
     g.finish("restored")?;
     armed_guard("--c5-endurance-guard")?.finish("restored")?;
+    armed_guard("--c5-standby-guard")?.finish("restored")?;
     home_clean(&base)
 }
 fn wait_for_source(s: &Snapshot, after: u64) -> Result<Proof> {
@@ -547,19 +582,22 @@ pub(in crate::device) fn once() -> Result<()> {
     recover(&s, &p, None)
 }
 pub(in crate::device) fn trial(secondary: bool) -> Result<()> {
-    fixture_run(secondary, false)
+    fixture_run(secondary, Trial::Short)
 }
 pub(in crate::device) fn endurance() -> Result<()> {
-    fixture_run(true, true)
+    fixture_run(true, Trial::Endurance)
 }
-fn fixture_run(secondary: bool, long: bool) -> Result<()> {
+pub(in crate::device) fn standby() -> Result<()> {
+    fixture_run(true, Trial::Standby)
+}
+fn fixture_run(secondary: bool, trial: Trial) -> Result<()> {
     let base = setup_baseline()?;
     let port = if secondary { 3 } else { 1 };
     let (stock, target) = fixture(port)?;
-    let mut g = armed_guard(if long {
-        "--c5-endurance-guard"
-    } else {
-        "--c5-rejoin-guard"
+    let mut g = armed_guard(match trial {
+        Trial::Endurance => "--c5-endurance-guard",
+        Trial::Standby => "--c5-standby-guard",
+        Trial::Short => "--c5-rejoin-guard",
     })?;
     let run = (|| {
         check(setup_baseline()? == base, "stock changed during setup")?;
@@ -612,9 +650,12 @@ fn fixture_run(secondary: bool, long: bool) -> Result<()> {
         )?;
         let p = wait_for_source(&s, after)?;
         g.send("tick")?;
-        if long {
-            check(p.sig.code == 48, "need DTS core first")?;
-            return recover(&s, &p, Some(&mut g));
+        if trial != Trial::Short {
+            check(
+                trial == Trial::Standby || p.sig.code == 48,
+                "need DTS core first",
+            )?;
+            return recover(&s, &p, Some((&mut g, trial)));
         }
         let status = Command::new("/proc/self/exe")
             .arg("--c5-rejoin-once")

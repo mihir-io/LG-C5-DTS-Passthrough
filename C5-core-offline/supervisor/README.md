@@ -8,6 +8,8 @@ The [standalone late-loading worker](DECODER-RETRY.md#standalone-recovery-on-a-r
 
 The [resident endurance mode](ENDURANCE.md) places the late-loading retry inside the long-running engine. A single driver instance stays loaded from the first recovery through the next format change. Each format needs its own verified output and 20 minutes of steady playback.
 
+The [standby and wake test](STANDBY.md) checks whether that driver survives a normal power transition and LG starts the active HDMI stream again. It records the actual power state, driver owner, new decoder start and fresh eARC output for each format.
+
 The workstation still operates the external sources and simulates remote input selections in the lab. The playback trial temporarily changes a **flash-backed** LG model setting and may cycle eARC to refresh LG's profiles. Independent guards restore the test state after normal expiry or an ordinary failure. Loss of power or a kernel hang can prevent recovery.
 
 ## Build and check

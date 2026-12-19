@@ -89,6 +89,7 @@ pub(super) fn report(j: &Value) -> Result<()> {
 }
 pub(super) fn luna(op: &str, params: Value) -> Result<Value> {
     let endpoint = match op {
+        "power" => "service.tvpower/power/getPowerState",
         "state" => "service.arccontroller/getARCState",
         "info" => "service.arccontroller/getARCEDIDInfo",
         "controls" => "service.extinputs.hdmi/getProperties",
