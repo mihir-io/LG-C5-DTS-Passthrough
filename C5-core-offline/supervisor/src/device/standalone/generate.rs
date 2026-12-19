@@ -3,6 +3,9 @@
 use super::*;
 use edid::Advertised;
 use serde::Deserialize;
+mod first;
+pub(in crate::device) use first::handoff_replay;
+pub(in crate::device) use first::replay as first_replay;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 enum Hardware {
@@ -79,7 +82,14 @@ impl Context {
         }
     }
 
-    fn path(&self, port: usize, stock: &Edit, proposed: &Edit) -> Result<&'static str> {
+    fn path(
+        &self,
+        port: usize,
+        stock: &str,
+        proposed: &str,
+        speaker: &str,
+        route: Route,
+    ) -> Result<&'static str> {
         let ctrl = &self.control;
         check(
             ctrl["inputType"] == "hdmi" && ctrl["inputPort"] == port,
@@ -90,8 +100,14 @@ impl Context {
                 check(
                     ctrl["sads"] == ""
                         && ctrl["sadb"] == ""
-                        && stock.original == "2c095707150750570701670407",
+                        && stock == "2c095707150750570701670407",
                     "unknown built-in entry",
+                )?;
+                // An ARC route with this Optical selector can be a
+                // transition even if the two snapshots look identical.
+                check(
+                    !matches!(route, Route::Earc | Route::Arc),
+                    "unexpected built-in route",
                 )?;
                 Ok("builtin")
             }
@@ -99,10 +115,10 @@ impl Context {
                 let t = row(&self.info["edidInfo"], "port", port)?;
                 check(
                     t["dynamicEdid"] == true
-                        && t["SADs"] == proposed.original
-                        && t["SADB"] == stock.speaker
-                        && ctrl["sadb"] == stock.speaker
-                        && (ctrl["sads"] == stock.original || ctrl["sads"] == proposed.original),
+                        && t["SADs"] == proposed
+                        && t["SADB"] == speaker
+                        && ctrl["sadb"] == speaker
+                        && (ctrl["sads"] == stock || ctrl["sads"] == proposed),
                     "inconsistent dynamic template",
                 )?;
                 Ok("dynamic")
@@ -139,15 +155,23 @@ fn fit(port: usize, data: &[u8], offer: Offer) -> Result<(Offer, Edit, Vec<u8>)>
     }
 }
 
-fn generate(r: &Request) -> Result<Value> {
-    let c = &r.before;
-    let port = r.port;
-    match r.profile {
+struct Candidate {
+    path: &'static str,
+    out: Output,
+    reason: &'static str,
+    capacity_limited: bool,
+    offer: Advertised,
+    edit: Edit,
+    bytes: Vec<u8>,
+}
+
+fn context(profile: Hardware, port: usize, c: &Context, after: &Context) -> Result<Output> {
+    match profile {
         Hardware::Native => return Err("preserve native DTS"),
         Hardware::Unknown => return Err("unverified model or firmware"),
         Hardware::C5 => {}
     }
-    check(c == &r.after, "connection or settings changed")?;
+    check(c == after, "connection or settings changed")?;
     check(
         c.connection != 0 && c.services != 0 && c.levels.iter().all(|v| *v <= 1),
         "missing connection evidence",
@@ -162,7 +186,13 @@ fn generate(r: &Request) -> Result<Value> {
             && !(c.info["arcHDMIPort"] == port && c.state["audioDeviceType"] == "arc"),
         "return channel",
     )?;
+    Ok(out)
+}
 
+fn prepare(r: &Request) -> Result<Candidate> {
+    let c = &r.before;
+    let port = r.port;
+    let out = context(r.profile, port, c, &r.after)?;
     let stock = image(&r.stock)?;
     let proposed = image(&r.proposed)?;
     let base = edid::plan(port, &stock, Offer::Stock)?;
@@ -176,12 +206,12 @@ fn generate(r: &Request) -> Result<Value> {
     )?;
     let (stripped, plain) = edid::build(port, &proposed, Offer::Stock)?;
     check(plain == stock, "unrelated EDID change")?;
-    let path = c.path(port, &base, &stripped)?;
-    // The measured built-in selector is the Optical entry. An ARC route
-    // with that selector can be a transition, even with stable snapshots.
-    check(
-        path != "builtin" || !matches!(out.route, Route::Earc | Route::Arc),
-        "unexpected built-in route",
+    let path = c.path(
+        port,
+        &base.original,
+        &stripped.original,
+        &base.speaker,
+        out.route,
     )?;
     let (wanted, reason) = c.choose(port, &out);
     let (offer, edit, result) = fit(port, &proposed, wanted)?;
@@ -193,10 +223,23 @@ fn generate(r: &Request) -> Result<Value> {
         edid::plan(port, &result, offer)?.unchanged(),
         "unstable generation",
     )?;
+    Ok(Candidate {
+        path,
+        out,
+        reason,
+        capacity_limited: wanted != offer,
+        offer: edid::advertised(port, &result)?,
+        edit,
+        bytes: result,
+    })
+}
+
+fn generate(r: &Request) -> Result<Value> {
+    let c = prepare(r)?;
     Ok(
-        json!({"path":path,"route":out.route,"receiver":out.receiver,
-        "reason":reason,"capacity_limited":wanted!=offer,
-        "offer":edid::advertised(port,&result)?,"edit":edit,"image":edid::hex(&result)}),
+        json!({"path":c.path,"route":c.out.route,"receiver":c.out.receiver,
+        "reason":c.reason,"capacity_limited":c.capacity_limited,
+        "offer":c.offer,"edit":c.edit,"image":edid::hex(&c.bytes)}),
     )
 }
 

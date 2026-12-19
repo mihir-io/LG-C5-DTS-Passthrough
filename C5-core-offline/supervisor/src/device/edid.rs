@@ -24,16 +24,16 @@ impl Offer {
     }
 }
 
-struct Layout {
+struct Layout<'a> {
     extension: usize,
     start: usize,
     end: usize,
     timing: usize,
     used: usize,
-    speaker: String,
+    speaker: &'a [u8],
 }
 
-fn parse(data: &[u8], port: usize) -> Result<Layout> {
+fn parse(data: &[u8], port: usize) -> Result<Layout<'_>> {
     check(
         (1..=4).contains(&port)
             && matches!(data.len(), 256 | 512)
@@ -55,7 +55,7 @@ fn parse(data: &[u8], port: usize) -> Result<Layout> {
         b[1] == 3 && (5..=127).contains(&timing),
         "CTA revision or offset",
     )?;
-    let (mut audio, mut address, mut speaker) = (None, false, String::new());
+    let (mut audio, mut address, mut speaker) = (None, false, &[][..]);
     let mut i = 4;
     while i < timing {
         let next = i + 1 + usize::from(b[i] & 31);
@@ -72,7 +72,7 @@ fn parse(data: &[u8], port: usize) -> Result<Layout> {
             }
             4 => {
                 check(speaker.is_empty() && v.len() == 4, "speaker block")?;
-                speaker = hex(v);
+                speaker = v;
             }
             _ => (),
         }
@@ -129,19 +129,26 @@ fn descriptors(v: &[u8]) -> Result<&[[u8; 3]]> {
     Ok(items)
 }
 
-fn replace(data: &[u8], layout: &Layout, audio: &[u8]) -> Result<Vec<u8>> {
-    let mut result = data.to_vec();
+fn replace_into(data: &[u8], layout: &Layout<'_>, audio: &[u8], result: &mut [u8]) -> Result<()> {
+    check(result.len() == data.len(), "EDID buffer size")?;
     let l = layout;
     let src = &data[l.extension..l.extension + 128];
-    let dst = &mut result[l.extension..l.extension + 128];
     let end = l.start + audio.len();
     let used = end + (l.used - l.end);
     check(used <= 127, "CTA full")?;
+    result.copy_from_slice(data);
+    let dst = &mut result[l.extension..l.extension + 128];
     dst[l.start..end].copy_from_slice(audio);
     dst[end..used].copy_from_slice(&src[l.end..l.used]);
     dst[used..127].fill(0);
     dst[2] = (end + l.timing - l.end) as u8;
     dst[127] = sum(&dst[..127]).wrapping_neg();
+    Ok(())
+}
+
+fn replace(data: &[u8], layout: &Layout<'_>, audio: &[u8]) -> Result<Vec<u8>> {
+    let mut result = vec![0; data.len()];
+    replace_into(data, layout, audio, &mut result)?;
     Ok(result)
 }
 
@@ -190,7 +197,11 @@ pub(super) enum Advertised {
 
 pub(super) fn advertised(port: usize, data: &[u8]) -> Result<Advertised> {
     let l = parse(data, port)?;
-    let items = descriptors(&data[l.extension + l.start..l.extension + l.end])?;
+    advertised_audio(&data[l.extension + l.start..l.extension + l.end])
+}
+
+pub(super) fn advertised_audio(audio: &[u8]) -> Result<Advertised> {
+    let items = descriptors(audio)?;
     Ok(if matches_offer(items, Offer::Hd) {
         Advertised::CoreAndHd
     } else if matches_offer(items, Offer::Core) {
@@ -219,26 +230,13 @@ pub(super) fn plan(port: usize, data: &[u8], offer: Offer) -> Result<Edit> {
     build(port, data, offer).map(|(edit, _)| edit)
 }
 
-pub(super) fn build(port: usize, data: &[u8], offer: Offer) -> Result<(Edit, Vec<u8>)> {
+pub(super) fn audio_for(original: &[u8], offer: Offer) -> Result<Vec<u8>> {
     if let Offer::LimitedHd(rates) = offer {
         check(matches!(rates, 0x44 | 0x54), "unknown HD rate subset")?;
     }
-    let l = parse(data, port)?;
-    let original = &data[l.extension + l.start..l.extension + l.end];
     let entries = descriptors(original)?;
     if matches_offer(entries, offer) {
-        let before = sha(data);
-        let original = hex(original);
-        return Ok((
-            Edit {
-                target: original.clone(),
-                original,
-                after: before.clone(),
-                before,
-                speaker: l.speaker,
-            },
-            data.to_vec(),
-        ));
+        return Ok(original.to_vec());
     }
     let mut target = vec![0];
     let add = |v: &mut Vec<u8>| {
@@ -267,6 +265,42 @@ pub(super) fn build(port: usize, data: &[u8], offer: Offer) -> Result<(Edit, Vec
         matches_offer(descriptors(&target)?, offer),
         "wrong generated offer",
     )?;
+    Ok(target)
+}
+
+// Take the bytes LG has just assembled. Validate the exact audio inputs,
+// preserve the rest and verify reversibility with fixed-size scratch space.
+// Never modify the incoming buffer, even if the candidate fails a check.
+pub(super) fn stage(
+    port: usize,
+    data: &[u8],
+    audio: &[u8],
+    speaker: &[u8],
+    target: &[u8],
+    dst: &mut [u8],
+) -> Result<()> {
+    let l = parse(data, port)?;
+    check(
+        l.speaker == speaker && &data[l.extension + l.start..l.extension + l.end] == audio,
+        "unexpected generated blocks",
+    )?;
+    descriptors(audio)?;
+    descriptors(target)?;
+    replace_into(data, &l, target, dst)?;
+    let c = parse(dst, port)?;
+    check(
+        c.speaker == speaker && &dst[c.extension + c.start..c.extension + c.end] == target,
+        "assembled block mismatch",
+    )?;
+    let mut back = [0u8; 512];
+    replace_into(dst, &c, audio, &mut back[..data.len()])?;
+    check(&back[..data.len()] == data, "EDID round trip")
+}
+
+pub(super) fn build(port: usize, data: &[u8], offer: Offer) -> Result<(Edit, Vec<u8>)> {
+    let l = parse(data, port)?;
+    let original = &data[l.extension + l.start..l.extension + l.end];
+    let target = audio_for(original, offer)?;
     let changed = replace(data, &l, &target)?;
     let c = parse(&changed, port)?;
     check(
@@ -280,7 +314,7 @@ pub(super) fn build(port: usize, data: &[u8], offer: Offer) -> Result<(Edit, Vec
             target: hex(&target),
             before: sha(data),
             after: sha(&changed),
-            speaker: l.speaker,
+            speaker: hex(l.speaker),
         },
         changed,
     ))

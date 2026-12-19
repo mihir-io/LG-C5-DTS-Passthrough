@@ -8,7 +8,13 @@ const OPT: &str = "2c095707150750570701670407";
 const OPT_HD: &str = "320957071507505707013d1ec05f7e07670407";
 const OPT_CORE: &str = "2f0957071507505707013d04c0670407";
 
-fn request(p: usize, sink: usize, stock: &str, proposed: &str, builtin: bool) -> Request {
+pub(super) fn request(
+    p: usize,
+    sink: usize,
+    stock: &str,
+    proposed: &str,
+    builtin: bool,
+) -> Request {
     let input = |s| {
         edid::hex(&edid::fixture(
             p,
@@ -45,7 +51,7 @@ fn request(p: usize, sink: usize, stock: &str, proposed: &str, builtin: bool) ->
         after: context,
     }
 }
-fn confirm(c: &mut Context, route: Route) {
+pub(super) fn confirm(c: &mut Context, route: Route) {
     c.core_for = Some(Confirmation {
         route,
         connection: c.connection,

@@ -336,6 +336,8 @@ pub(super) fn run(mode: &str) -> Result<()> {
     match mode {
         "--c5-edid-replay" => edid::replay(),
         "--c5-generate-replay" => standalone::generate_replay(),
+        "--c5-first-replay" => standalone::first_replay(),
+        "--c5-handoff-replay" => standalone::handoff_replay(),
         "--c5-route-replay" => standalone::replay(),
         "--c5-restore-replay" => edid::restore_replay(),
         "--c5-watch" => standalone::watch(false),

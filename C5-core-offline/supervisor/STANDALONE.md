@@ -12,6 +12,8 @@ The [Rust observer](src/device/standalone.rs) reads LG's foreground, digital sou
 | `--c5-survey` | Five samples from the same observer. Requires stability at the end. |
 | `--c5-edid-replay` | Offline calculations only. Reads a bounded JSON array of captures with a socket number, hex data and an HD choice. It performs no hardware operations. |
 | `--c5-generate-replay` | [Offline first-offer planning](GENERATION.md) from a saved LG proposal, a stock image and two observations. Produces a receiver-limited image or defers. No TV I/O. |
+| `--c5-first-replay` | [Offline per-call audio selection](FIRST_EDID.md) from a complete plan. Compares the predicted result with the assembled image and optional readback. |
+| `--c5-handoff-replay` | [Offline check before the writer](FIRST_EDID.md) using LG's fresh image, a recognized audio template and optional readback. No saved display layout required. |
 | `--c5-route-replay` | Offline stream of recorded or simulated input changes. Uses the same route assessment as the read-only watcher. |
 | `--c5-restore-replay` | Offline comparison of current and original input profiles. Returns a classification and, when possible, a predicted digest. No hardware access or publication. |
 | `--c5-edid-audit` | Checks the measured setup and exercises a separate recovery process with no EDID writes. |
@@ -106,7 +108,7 @@ The saved HDMI library matched the live C5. In the offline emulator the two rele
 * The built-in stock audio entry uses 13 bytes in a read-only section, with 16 bytes until the next entry. A core-only replacement fits in that span. LG's 19-byte HD version would overlap the next entry. Substituting the 16-byte core entry in the emulator changed only four of 16 cases. Dynamic inputs and the other model's entry were unaffected.
 * The dynamic audio list is copied from the supplied per-input data. A direct edit to its working copy disappeared on the next stock generation. Supplying the desired block before generation survived the copy. The saved library reproduced 32 route-conditioned generations across two model choices and two source inputs, including switches back to stock. The test supplied the route externally and restored all 32 built-in entries.
 
-A route-specific change before publication could prevent even a brief HD offer on ARC or Optical. It needs a reliable output decision at both generation paths. A shared constant cannot express those rules. If core extraction from HD becomes reliable and LG's advertising is appropriate for the receiver, re-evaluate the need for a separate EDID editor. The output path would still have to select extraction or native passthrough.
+The [follow-up comparison](FIRST_EDID.md) tested both paths through the complete generator and writer with simulated hardware. Both let the policy limit HD before publication in the emulator. A live transition still requires current output evidence before the writer acts. If core extraction from HD becomes reliable and LG's advertising is appropriate for the receiver, re-evaluate the need for a separate EDID editor. The output path would still have to select extraction or native passthrough.
 
 ## Playback prerequisite
 

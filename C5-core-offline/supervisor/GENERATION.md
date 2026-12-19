@@ -4,6 +4,8 @@ An HDMI player reads an EDID to choose what to send the TV. The other end of the
 
 The Rust [generator](src/device/standalone/generate.rs) computes what the **first** offer should contain from recorded or synthetic data. The [observer](src/device/standalone.rs) separately describes the EDID that actually reached each input. Only the observer is connected to live readback. This change does not install or call a publisher.
 
+The [first EDID experiments](FIRST_EDID.md) test two places to apply this policy. The handoff replay uses the image LG just assembled and can handle a new display layout without a saved copy of the full profile.
+
 ```mermaid
 flowchart LR
     S["Saved receiver descriptors"] --> R["Classify complete entries"]
