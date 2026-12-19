@@ -1,8 +1,8 @@
 # Managing DTS passthrough on a C5
 
-**Development package.** The [webOS app and native service](../webos/README.md) reached **Ready to install** on the reference TV. The [Rust backend](src/device/launcher/app.rs) implements setup, both loading policies, diagnosis and removal. Audio installation and removal through the app have only been tested offline. Earlier [hardware trials](LAUNCHER.md) used temporary jobs.
+**Development package.** The [webOS app and native service](../webos/README.md) reached **Ready to install** on the reference TV. The [Rust backend](src/device/launcher/app.rs) implements setup, both loading policies, diagnosis and removal. Version 0.1.3 passed installation and removal through the app on the C5 with DTS disabled. Earlier [hardware trials](LAUNCHER.md) used temporary jobs.
 
-## The uninstall guarantee to test on hardware
+## Restoring the original HDMI setting
 
 **Installation saves the TV's original `tv.model.edidType` before enabling DTS.** Uninstall asks LG to restore that exact value even if someone changed the field again, or if the user previously disabled DTS. If both stored and effective values already match the receipt, it skips the write. Version 1 admits only a verified `TrueHD` starting configuration. A missing or invalid receipt never grants permission to guess a value.
 
@@ -121,4 +121,16 @@ The ARMv7 supervisor was 1,580,900 bytes with SHA-256 `7909b9a57646e4b1ac4273cbc
 
 The package adds one regression test for release while this app is in the foreground. Startup requires its original checks. Release requires an existing owner, idle decoders, no HDMI audio clock, a stable foreground and unchanged counters. Three additional tests cover the sound menu, bounded changes and failures. Two tests cover retained events and report inclusion. The current build passed 190 native tests and 188 on emulated ARMv7, plus seven example tests on each. The 19 recorded sessions and 34 fault cases retained the prior decisions. The new ARMv7 supervisor SHA-256 is `7aa0f5160ec3d5b49db9da7b12762d329bb8c09a41ac7ebcb1b38d878b9bc0c7`.
 
-On the C5, webOS installed and launched the app. After the user granted service access, the app reached the compatibility result. The [package notes](../webos/README.md) distinguish this milestone from the remaining audio installation tests. Exercise a disabled install and removal before enabling audio. Then check both policies, standby, cold boot, package removal and reinstall, one-key rollback and each input's cached capabilities.
+## Disabled installation on the C5
+
+Version 0.1.3 ran on the reference TV with firmware 33.31.69. All actions used the control panel. The test independently compared its [installation receipt](src/device/launcher/app/files.rs), on-disk files, controller status and LG settings.
+
+| Check | Observed result |
+| --- | --- |
+| Cancel setup | The installation directory and startup entry remained absent. |
+| Install and choose **Done** | Overview showed **DTS is off**. There was no activation record, selected policy or loaded driver. |
+| Open the receipt | The saved value was `TrueHD`. The driver, supervisor and startup executable had the expected hashes, ownership and permissions. |
+| Close and reopen the app | The disabled state and receipt survived. Canceling removal kept all files intact. |
+| Restore TV and uninstall | The supervisor, module copy, startup entry, receipt and staging files were absent. Overview showed **Ready to install**. The separate control package remained installed. |
+
+The effective setting already matched the saved value. The original LG configuration files, EDID cache and Homebrew startup script kept their hashes and modification times. This exercised the path that skips a configuration write. Restoring a changed setting through the installed package still needs a live test. The [package notes](../webos/README.md) track the remaining checks.
