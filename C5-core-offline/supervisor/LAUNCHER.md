@@ -1,6 +1,6 @@
 # Rust launcher and independent boot guard
 
-**Development implementation for the C5 on 33.31.69.** The launcher ran in bounded RAM trials with real HDMI traffic on a fully started C5. A separate one-use timing job ran during [three stock restarts](#real-homebrew-job-timing) and [two restarts with DTS enabled in the model](#startup-with-truehddts). Driver activation during boot, clean shutdown and wake behavior still need testing. No installer or automatic driver startup job is included.
+**Development implementation for the C5 on 33.31.69.** Both launcher policies ran on a real C5 in [one-use startup trials](#one-use-launcher-on-the-actual-c5). The startup package was removed after testing. A recurring installation and automatic shutdown handoff are still unverified.
 
 ## What starts
 
@@ -134,6 +134,46 @@ We saved the single model setting once, verified the new file and kept it throug
 
 The [regression test](src/device/driver/late/local/startup/opening.rs) replays normalized pairs at the measured times. It supplies a synthetic earlier log record to model an intact history and checks that missing coverage fails. It checks the strict 14 s cutoff, invalidation at Stop and selection of the second core rejection after signal loss. The native and emulated ARMv7 suites passed 152 and 150 tests respectively. Formatting and Clippy passed. No production timeout or activation rule changed.
 
-Observer entry is the earliest opportunity measured here. The production controller and owner each need their own successful observation. A new decoder operation can disqualify the evidence even sooner than the age cutoff. If the owner has already spent its permission, the second request cannot authorize another attempt. The next measurement should run both observation paths without inserting a driver or spending a permission. Check when each sees the final HDMI profile, which request it would select and whether that request survives validation.
+Observer entry is the earliest opportunity measured here. The production controller and owner each need their own successful observation. A new decoder operation can disqualify the evidence even sooner than the age cutoff. If the owner has already spent its permission, the second request cannot authorize another attempt.
 
 Both jobs removed themselves. After restoring `TrueHD`, two HDMI profiles still offered DTS. A stock restart with an empty job directory and input selection restored the four original EDIDs. The source independently read the original HDMI 3 profile. Both configuration files, the cache and the Homebrew script matched the baseline. We verified 48 kHz stereo PCM over eARC, zero DSP resets and no automatic restarts of the monitored audio and HDMI services.
+
+## One-use launcher on the actual C5
+
+The job removed its own entry before starting either Rust process. Each trial used an explicit one-use permission. The time limit requested an ordinary stop after 140 seconds. A busy path still had to become quiet. These jobs exercised the measured HDMI 3 to eARC route on firmware 33.31.69. Playback used silent verified signals.
+
+### Observation and interruption
+
+* With insertion disabled, both processes discarded the old core request across an HDMI profile change. They agreed on the rejection at 34.678021 s and completed the checks at 38.152359 s. No permission was consumed.
+* The original lookback missed MA when the kernel no longer retained the beginning of an 18 s log. The revised reader requires coverage of the entire 14 s eligible interval plus 150 ms for the preceding codec event. The 18 s activation and 22 s retry bounds still apply. One observer run reached the last check with just 39 ms remaining.
+* An intentional exit after the durable claim left a spent permission and no driver. A fresh launch skipped insertion, restored the original model and left the permission spent. This exercises process interruption before insertion. A power cut during a write and a frozen kernel are outside the test.
+
+### Driver results
+
+At first boot LG had created renderer 1 for decoder 1 and had no renderer 0. The diagnostic identified the missing peer explicitly in its block table. The new check admits this shape only after a proven rejection, with the peer closed, both decoders stopped, the matching renderer present and the stock output, mixer, clock and bypass state verified. If the peer's record is simply missing, the check fails. The quiet path is unchanged.
+
+| Signal at startup | Observation on the TV |
+| --- | --- |
+| Stereo PCM, power-on | Resident at 36.545 s. Later core and MA were accepted once each. Event 5 led to a 2-slot 48 kHz callback and event 7 to an 8-slot 192 kHz callback. PCM returned after each. The timed stop completed at 175.424 s. |
+| Stereo PCM, power-on repeat | Resident at 36.528 s. Same two processes and driver after 31 s of Active Standby with Quick Start+ off. The kernel suspend counter stayed at zero. MA sent after wake reached the 192 kHz callback. Disable retired the driver on PCM and restored the model. |
+| Already sending MA, first-stream | One attempt missed the second independent observation. A fresh core request later reached the audit with the renderer bypass pipeline set and was declined. On a separate boot MA was rejected at 18.919474 s. The last check was 17.490607 s later. Activation at 36.556106 s led to the 192 kHz callback at 38.166004 s. One start and one acceptance, followed by quiet stop. |
+
+The summary field `[EARC] Channel_num` read zero during valid encoded output. For each format we paired the matched decoder and status event with LG's non-PCM format setter and subsequent ARC callback. The channel counts describe transport slots. The muted receiver supplied no audible timing measurement.
+
+### Overlapping the two observations
+
+The controller took its first read while preparing the RAM copy. The owner independently reconstructed an already failed request while the controller checked its own snapshot. The owner could reuse its own result once for less than one second. A matching ticket and fresh checks still preceded the claim, diagnostic and activation. Neither process could set the other's clock.
+
+On this build, two independently observed core failures had the renderer's pipeline flag set and PCM bypass clear. MA had both flags clear. The single-renderer check binds those observed combinations to the original codec. It rejects the opposite combination, PCM bypass, a nonempty peer or an ambiguous graph. There was no change to the C driver.
+
+| Policy and source | Failed Start | Later of two observations | Final check | eARC callback | Rejection to output |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First stream, core already playing | 18.675813 s | 32.647396 s | 36.560555 s | 38.311697 s | 19.636 s |
+| Power-on, MA already playing | 19.028819 s | 32.665255 s | 36.600754 s | 38.410902 s | 19.382 s |
+| First stream, PCM first then core | 71.802656 s | Fresh request | 75.903605 s | 77.440471 s | 5.638 s |
+
+The last trial kept both processes running with no module during PCM. Core caused a single load. MA later reached the 192 kHz callback at 114.621960 s with the same module identity and the second acceptance. During the power-on trial a Disable request left MA running until stable PCM permitted verified release. No DSP reset was observed.
+
+**Limits of this result.** The core startup had 28 ms remaining at observation and 115 ms at final verification. MA had 364 ms and 428 ms. Earlier boots missed these limits. The unsupported-audio notification can precede recovery. The evidence supports the route on this build, with no guarantee of startup timing or receiver lock.
+
+The ARM lab supervisor tested here had SHA-256 `84fed2172857c2ec2d89e908274ec3a47b8ef4ac794efe6b354dfb16017d5ae7`. Clippy, 154 native and 152 ARM unit tests passed, as did the examples. Native, emulated ARM and the TV agreed on 2,249 decisions from 19 recordings. Both builder targets rejected all 34 injected faults. After retirement and a stock reboot all four EDIDs, the two configuration files, the cache and the Homebrew script matched baseline. The source confirmed the stock HDMI 3 profile and the TV passed stereo PCM at 48 kHz. Quick Start+ remained off.

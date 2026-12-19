@@ -14,6 +14,7 @@ pub(super) fn observer() -> Result<()> {
     eprintln!("owner entry {}", now());
     let tv = startup::Tv::open();
     stage()?;
+    tv.preview(c.policy);
     let mut pipe = Pipe(receive(std::io::stdin())?);
     say("ready")?;
     check(pipe.read(5)? == "begin", "observer handshake")?;
@@ -53,10 +54,7 @@ pub(super) fn observe() -> Result<()> {
     let locked = disk(store()?.lock())?;
     let c = one(&locked)?;
     eprintln!("observer entry {start} {}", c.policy.name());
-    let tv = startup::Tv::open();
-    let stage = Stage::prepare()?;
-    drop(locked);
-    let mut g = Guard::observe_owner_pending(&stage)?;
+    let (_stage, mut g, tv) = startup_pair(locked, Guard::observe_owner_pending)?;
     let mut listener = startup::Listener::new(c.policy);
     let mut initial = listener.sample(&tv)?;
     g.expect("ready", 9500)?;

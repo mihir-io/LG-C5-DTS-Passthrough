@@ -265,15 +265,16 @@ fn owner_loop<B: Backend>(locked: Locked, b: &B, pipe: &mut impl Wire) -> Result
 
 fn owner_main() -> Result<()> {
     let locked = disk(store()?.lock())?;
-    let active = disk(locked.ready())?.is_some();
-    let tv = if active {
+    let ready = disk(locked.ready())?;
+    let tv = if ready.is_some() {
         startup::Tv::open()
     } else {
         startup::Tv::empty()
     };
     let d = store()?;
-    if active {
+    if let Some(c) = ready {
         stage()?;
+        tv.preview(c.policy);
     }
     let mut pipe = Pipe(receive(std::io::stdin())?);
     say("ready")?;
@@ -286,6 +287,27 @@ fn owner_main() -> Result<()> {
     outcome
 }
 
+// Let the controller take its own read-only sample during the checked
+// copy to RAM. Keep the lock until the copy passes, then start the
+// independent owner without waiting for the controller's HDMI queries.
+fn startup_pair(
+    locked: Locked,
+    spawn: fn(&Stage) -> Result<Guard>,
+) -> Result<(Stage, Guard, startup::Tv)> {
+    std::thread::scope(|scope| {
+        let first = disk(
+            std::thread::Builder::new()
+                .stack_size(512 * 1024)
+                .spawn_scoped(scope, startup::Tv::open),
+        )?;
+        let stage = Stage::prepare()?;
+        drop(locked);
+        let g = spawn(&stage)?;
+        let tv = first.join().map_err(|_| "startup sample failed")?;
+        Ok((stage, g, tv))
+    })
+}
+
 fn supervise() -> Result<()> {
     let locked = disk(store()?.lock())?;
     let Some(config) = disk(locked.ready())? else {
@@ -295,12 +317,9 @@ fn supervise() -> Result<()> {
         }
         return Ok(());
     };
-    let tv = startup::Tv::open();
-    let stage = Stage::prepare()?;
     // The child independently acquires the lock and revalidates the
     // receipt and the staged image. No decision crosses this handoff.
-    drop(locked);
-    let mut g = Guard::start_owner_pending(&stage)?;
+    let (_stage, mut g, tv) = startup_pair(locked, Guard::start_owner_pending)?;
     // Sample once while the owner verifies the staged files. The sample is
     // read-only. No ticket goes out before readiness and policy agreement.
     let mut listener = startup::Listener::new(config.policy);

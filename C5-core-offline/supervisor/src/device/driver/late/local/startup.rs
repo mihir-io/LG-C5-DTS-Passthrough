@@ -7,11 +7,17 @@ use std::cell::Cell;
 mod opening;
 use opening::Opening;
 
-pub(in crate::device) struct Tv(Cell<Option<Opening>>);
+pub(in crate::device) struct Tv {
+    opening: Cell<Option<Opening>>,
+    prepared: Cell<Option<(Policy, u64, Box<Rejected>)>>,
+}
 
 impl Tv {
     pub(in crate::device) fn empty() -> Self {
-        Self(Cell::new(None))
+        Self {
+            opening: Cell::new(None),
+            prepared: Cell::new(None),
+        }
     }
     // Each process makes its own observation before expensive image checks.
     // No timestamp, duration or readiness flag is accepted from its peer.
@@ -21,7 +27,39 @@ impl Tv {
         if let Err(reason) = &opening {
             eprintln!("opening: {reason}");
         }
-        Self(Cell::new(opening.ok()))
+        Self {
+            opening: Cell::new(opening.ok()),
+            ..Self::empty()
+        }
+    }
+
+    // Owner only. Reconstruct an already observed DTS failure while the
+    // listener is reading its own snapshot. No receipt or driver operation
+    // is allowed here. A later ticket must still match and the owner must
+    // verify the live path after the handshake, before spending permission.
+    pub(in crate::device) fn preview(&self, policy: Policy) {
+        let Some(open) = self.opening.take() else {
+            return;
+        };
+        let target = open.rejected_at();
+        if let Ok(Candidate(Kind::Stream(r))) = identify(policy, 0, Some(open)) {
+            let at = now();
+            if r.proof.rejected == target && r.deadline.valid(at, standby::awake()) {
+                #[cfg(feature = "boot-lab")]
+                eprintln!("owner preview {at} rejected {target}");
+                self.prepared.set(Some((policy, at, r)));
+            }
+        }
+    }
+
+    fn current(&self, policy: Policy, at: u64, awake: u64) -> Option<Candidate> {
+        let (original, ready, r) = self.prepared.take()?;
+        (original == policy
+            && at
+                .checked_sub(ready)
+                .is_some_and(|elapsed| elapsed < 1_000_000)
+            && r.deadline.valid(at, awake))
+        .then_some(Candidate(Kind::Stream(r)))
     }
 }
 
@@ -198,7 +236,7 @@ impl Listener {
         Some((hint.map(|h| h.0), floor))
     }
     pub(in crate::device) fn sample(&mut self, tv: &Tv) -> Result<Option<Candidate>> {
-        let opening = tv.0.take();
+        let opening = tv.opening.take();
         let t = now();
         let Ok(input) = Frame::input() else {
             self.window = first::Window::new(t);
@@ -270,7 +308,10 @@ fn quiet_release(id: u64) -> Result<()> {
 impl Backend for Tv {
     type Candidate = Candidate;
     fn identify(&self, policy: Policy) -> Result<Candidate> {
-        identify(policy, 0, self.0.take())
+        if let Some(candidate) = self.current(policy, now(), standby::awake()) {
+            return Ok(candidate);
+        }
+        identify(policy, 0, self.opening.take())
     }
     fn ticket(c: &Candidate) -> Result<String> {
         match &c.0 {
@@ -315,6 +356,7 @@ impl Backend for Tv {
                     },
                 ..
             }) => diagnostic_slot(&events, true, *slot),
+            Kind::Stream(r) => idle::rejected_proof(&events, r.proof.slot, r.proof.sig.code),
             _ => idle::proof(&events),
         }
     }

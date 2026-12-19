@@ -25,6 +25,10 @@ pub(super) struct Opening {
 }
 
 impl Opening {
+    pub(super) fn rejected_at(&self) -> u64 {
+        self.rejected
+    }
+
     pub(super) fn capture() -> Result<Self> {
         system()?;
         let hint = first::hint(&Frame::input()?).ok_or("no initial DTS")?;
@@ -319,7 +323,7 @@ mod tests {
                 frame,
                 link,
             };
-            let mut p = Proof {
+            let make_proof = || Proof {
                 port: 3,
                 slot: 0,
                 sig,
@@ -333,6 +337,41 @@ mod tests {
                 n: "5184".into(),
                 cts: 468750,
             };
+            let make_owner = |ready| {
+                let tv = Tv::empty();
+                let proof = make_proof();
+                let deadline =
+                    limit(proof.rejected, ready, ready, Some((a.seen, a.awake))).unwrap();
+                let r = Rejected {
+                    snapshot: s.clone(),
+                    proof,
+                    deadline,
+                };
+                tv.prepared
+                    .set(Some((Policy::FirstStream, ready, Box::new(r))));
+                tv
+            };
+            let at = 32_060_000;
+            let owner = make_owner(at);
+            assert!(owner
+                .current(Policy::FirstStream, at + 999_999, at + 999_999)
+                .is_some());
+            assert!(owner.current(Policy::FirstStream, at, at).is_none());
+            for (mode, when, awake) in [
+                (Policy::PowerOn, at, at),
+                (Policy::FirstStream, at - 1, at - 1),
+                (Policy::FirstStream, at + 1_000_000, at + 1_000_000),
+                (Policy::FirstStream, at + 600_000, at),
+            ] {
+                let owner = make_owner(at);
+                assert!(owner.current(mode, when, awake).is_none());
+                assert!(owner.current(Policy::FirstStream, at, at).is_none());
+            }
+            let expired = a.rejected + ACTIVATION_LIMIT;
+            assert!(make_owner(expired - 100_000)
+                .current(Policy::FirstStream, expired, expired)
+                .is_none());
+            let mut p = make_proof();
             assert!(a.matches(&s, &p, 1_000_000));
             let mut other = s.clone();
             other.services = json!("service-b");

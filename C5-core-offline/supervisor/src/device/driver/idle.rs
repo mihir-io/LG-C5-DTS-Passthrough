@@ -173,16 +173,98 @@ fn idle_graph(clock: &str, output: &str) -> bool {
 }
 pub(super) fn proof(events: &[String]) -> Result<String> {
     let rows = audit_rows(events)?;
+    graph_proof(&rows, None)
+}
+
+pub(super) fn rejected_proof(events: &[String], slot: usize, codec: u32) -> Result<String> {
+    let rows = audit_rows(events)?;
+    graph_proof(&rows, Some((slot, codec)))
+}
+
+// LG may allocate just the renderer belonging to the first open decoder.
+// Only a proven failed HDMI start can use this shape. A missing log line
+// alone is insufficient. The block table must expressly show a null peer.
+fn sole_renderer(rows: &[&str], slot: usize, codec: u32) -> Result<()> {
+    check(slot < 2, "invalid renderer index")?;
+    let layout = one(rows, "decoded LG layout; ")?;
+    let present = |name: &str| -> Result<bool> {
+        let mut fields = layout.split_ascii_whitespace().filter_map(|v| {
+            let (k, value) = v.split_once('=')?;
+            (k == name).then_some(value)
+        });
+        let ptr = fields.next().ok_or("missing layout field")?;
+        check(
+            fields.next().is_none()
+                && ptr.len() == 16
+                && ptr.bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid layout field",
+        )?;
+        Ok(ptr != "0000000000000000")
+    };
+    check(
+        present("output3")? && present("mixer0")?,
+        "missing output graph",
+    )?;
+    for i in 0..2 {
+        let selected = i == slot;
+        let prefix = format!("renderer{i} ");
+        let count = rows.iter().filter(|r| r.starts_with(&prefix)).count();
+        let decoder = one(rows, &format!("hdmi adec{i} codec@"))?;
+        check(
+            present(&format!("renderer{i}"))? == selected
+                && count == usize::from(selected)
+                && decoder.contains("=0 open@")
+                && decoder.contains(if selected {
+                    "=1 started@"
+                } else {
+                    "=0 started@"
+                })
+                && stopped(decoder),
+            "inconsistent renderer and decoder",
+        )?;
+    }
+    let render = one(rows, &format!("renderer{slot} head="))?;
+    // LG's pipeline and PCM bypass flags are separate. Both independent
+    // core rejections showed the former set. The MA trial showed it clear.
+    // The codec comes from the verified request, never from these flags.
+    let flags = match codec {
+        48 => " bypass-pipeline=1 pcm-bypass=0",
+        51 => " bypass-pipeline=0 pcm-bypass=0",
+        _ => return Err("unqualified renderer codec"),
+    };
+    let clock = one(rows, "clock3 ready=1 enabled=1 arc-callback=1 ")?;
+    let output = one(rows, "output3 type=3 codec=0 channels=2 rate=48000 ")?;
+    check(
+        render.ends_with(flags)
+            && clock.contains(" result=0 rate=48000 ")
+            && output.contains(" on=1 edge=1 "),
+        "unexpected initial renderer path",
+    )
+}
+
+fn graph_proof(rows: &[&str], rejected: Option<(usize, u32)>) -> Result<String> {
+    check(
+        matches!(rejected, None | Some((0 | 1, 48 | 51))),
+        "invalid rejected stream",
+    )?;
     for name in ["hdmi adec0 codec@", "hdmi adec1 codec@"] {
-        check(stopped(one(&rows, name)?), "decoder active in audit")?;
+        check(stopped(one(rows, name)?), "decoder active in audit")?;
     }
-    for name in ["renderer0 head=", "renderer1 head="] {
-        one(&rows, name)?;
+    if let Some((i, codec)) = rejected.filter(|&(s, _)| {
+        !rows
+            .iter()
+            .any(|r| r.starts_with(&format!("renderer{} ", 1 - s)))
+    }) {
+        sole_renderer(rows, i, codec)?;
+    } else {
+        for name in ["renderer0 head=", "renderer1 head="] {
+            one(rows, name)?;
+        }
     }
-    let clock = one(&rows, "clock3 ").map_err(|_| "idle clock absent")?;
-    let output = one(&rows, "output3 ").map_err(|_| "idle output absent")?;
+    let clock = one(rows, "clock3 ").map_err(|_| "idle clock absent")?;
+    let output = one(rows, "output3 ").map_err(|_| "idle output absent")?;
     check(idle_graph(clock, output), "idle output graph unavailable")?;
-    original_state(&rows)
+    original_state(rows)
 }
 
 // The child owns insertion and removal. It can finish without the laptop
@@ -402,6 +484,58 @@ mod tests {
         ));
         assert!(!idle_graph(clock, &output.replace("edge=0", "edge=-1")));
         assert!(!idle_graph(clock, &output.replace("on=1", "on=0")));
+    }
+    #[test]
+    fn lone_renderer_needs_a_proven_rejection_and_an_explicit_null_peer() {
+        for slot in 0..=1 {
+            let peer = 1 - slot;
+            let report = format!("decoded LG layout; renderer{peer}=0000000000000000 renderer{slot}=0000000000000001 output3=0000000000000002 encoder3=0000000000000000 mixer0=0000000000000003\n\
+                hdmi adec{peer} codec@x=0 open@y=0 started@z=0\n\
+                hdmi adec{slot} codec@x=0 open@y=1 started@z=0\n\
+                renderer{slot} head=a main=b srcbin=c bypass-pipeline=0 pcm-bypass=0\n\
+                clock3 ready=1 enabled=1 arc-callback=1 result=0 rate=48000 channels=0 flag=0\n\
+                output3 type=3 codec=0 channels=2 rate=48000 acmod=2 flag=0 on=1 edge=1 source=x port=0\n\
+                hdmi gate stock(returns 0) addr=x words=original");
+            let rows: Vec<_> = report.lines().collect();
+            let ma = Some((slot, 51));
+            let core = Some((slot, 48));
+            let core_report = report.replace("bypass-pipeline=0", "bypass-pipeline=1");
+            let core_rows = core_report.lines().collect::<Vec<_>>();
+            assert_eq!(graph_proof(&rows, ma).unwrap(), "original");
+            assert_eq!(graph_proof(&core_rows, core).unwrap(), "original");
+            assert!(graph_proof(&core_rows, ma).is_err());
+            assert!(graph_proof(
+                &core_report
+                    .replace("pcm-bypass=0", "pcm-bypass=1")
+                    .lines()
+                    .collect::<Vec<_>>(),
+                core
+            )
+            .is_err());
+            for other in [None, core, Some((peer, 51)), Some((2, 51)), Some((slot, 0))] {
+                assert!(graph_proof(&rows, other).is_err());
+            }
+            assert!(graph_proof(&rows[1..], ma).is_err());
+            for bad in [
+                format!("{report}\n{}", rows[0]),
+                format!("{report}\n{}", rows[3]),
+                report.replace("0000000000000000", "0000000000000004"),
+                report.replace("0000000000000001", "0000000000000000"),
+                report.replace("0000000000000001", "invalid"),
+                report.replace("0000000000000002", "0000000000000000"),
+                report.replace("open@y=0", "open@y=1"),
+                report.replace("open@y=1", "open@y=0"),
+                report.replace("started@z=0", "started@z=1"),
+                report.replace("pcm-bypass=0", "pcm-bypass=1"),
+                report.replace("edge=1", "edge=0"),
+                report.replace("result=0", "result=-19"),
+            ] {
+                assert!(
+                    graph_proof(&bad.lines().collect::<Vec<_>>(), ma).is_err(),
+                    "{bad}"
+                );
+            }
+        }
     }
     #[test]
     fn require_explicit_hardware_stop() {
