@@ -1,5 +1,5 @@
-//! Harmless Homebrew startup timing control. No driver, audio commands,
-//! external processes, persistent log, or changes to the Homebrew script.
+//! The default build is a timing control with no external commands.
+//! A separate boot-lab build can start a pinned one-use trial.
 #![forbid(unsafe_code)]
 use rustix::time::{clock_gettime, ClockId};
 use std::{
@@ -11,6 +11,9 @@ use std::{
 
 const JOB: &str = "/var/lib/webosbrew/init.d/41-c5-audio-timing";
 const RECORD: &str = "/tmp/c5-audio-timing";
+#[cfg(feature = "boot-lab")]
+#[path = "trial/entry.rs"]
+mod entry;
 fn clock() -> u64 {
     let t = clock_gettime(ClockId::Boottime);
     t.tv_sec as u64 * 1_000_000 + t.tv_nsec as u64 / 1000
@@ -56,6 +59,10 @@ fn record(path: &Path, entered: u64, consumed: u64, flag: bool) -> io::Result<()
 }
 fn main() -> io::Result<()> {
     let entered = clock();
+    #[cfg(feature = "boot-lab")]
+    if std::env::current_exe()? != Path::new(JOB) {
+        return entry::launch(entered);
+    }
     consume(Path::new(JOB), Path::new("/proc/self/exe"), 0)?;
     let consumed = clock();
     let tmp = File::open("/tmp")?;

@@ -43,14 +43,23 @@ impl Guard {
         // if its old pathname has disappeared or has been reused.
         Self::spawn(std::path::Path::new("/proc/self/exe"), mode)
     }
-    pub fn launch_owner(stage: &launcher::Stage) -> Result<Self> {
-        Self::spawn(&stage.worker(), "--c5-launch-owner")
+    pub fn start_owner_pending(stage: &launcher::Stage) -> Result<Self> {
+        Self::pending(&stage.worker(), "--c5-launch-owner")
     }
     #[cfg(feature = "boot-lab")]
     pub fn launch_lab(stage: &launcher::Stage) -> Result<Self> {
         Self::spawn(&stage.worker(), "--c5-launch-lab-owner")
     }
+    #[cfg(feature = "boot-lab")]
+    pub fn observe_owner_pending(stage: &launcher::Stage) -> Result<Self> {
+        Self::pending(&stage.worker(), "--c5-launch-observe-owner")
+    }
     fn spawn(image: &std::path::Path, mode: &str) -> Result<Self> {
+        let mut g = Self::pending(image, mode)?;
+        g.expect("ready", 9500)?;
+        Ok(g)
+    }
+    fn pending(image: &std::path::Path, mode: &str) -> Result<Self> {
         let mut p = Command::new(image)
             .arg(mode)
             .stdin(Stdio::piped())
@@ -59,9 +68,7 @@ impl Guard {
             .map_err(|_| "start guard")?;
         let rx = receive(p.stdout.take().ok_or("guard stdout")?)?;
         let tx = p.stdin.take();
-        let mut g = Self { p, tx, rx };
-        g.expect("ready", 9500)?;
-        Ok(g)
+        Ok(Self { p, tx, rx })
     }
     pub fn reply(&mut self, ms: u64) -> Result<String> {
         self.rx

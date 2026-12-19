@@ -2,6 +2,8 @@
 //! They only count in combination with a fresh failure and a live clock.
 use super::*;
 
+pub(super) const PAIR_INTERVAL: u64 = 150_000;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Link {
     pub(super) audio: u64,
@@ -135,7 +137,7 @@ pub(super) fn latest_pair(
             && l.contains(&format!("index {slot} "))
         {
             if let Some((a, who)) = reject.take() {
-                if task == who && t >= a && t - a < 150_000 && t <= end {
+                if task == who && t >= a && t - a < PAIR_INTERVAL && t <= end {
                     pair = Some(t);
                 }
             }

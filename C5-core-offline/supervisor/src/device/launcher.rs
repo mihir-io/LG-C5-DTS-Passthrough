@@ -13,6 +13,8 @@ use std::sync::mpsc::Receiver;
 pub(in crate::device) mod boot_lab;
 mod package;
 mod state;
+#[cfg(feature = "boot-lab")]
+mod trial;
 pub(super) use package::Stage;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,12 +214,16 @@ fn owner_loop<B: Backend>(locked: Locked, b: &B, pipe: &mut impl Wire) -> Result
         let candidate = match b.identify(c.policy) {
             Ok(s) if B::ticket(&s)? == digest => s,
             _ => {
+                #[cfg(feature = "boot-lab")]
+                eprintln!("owner changed {}", now());
                 pipe.send("changed")?;
                 continue;
             }
         };
         b.verify(&candidate)?;
         let lease = disk(locked.claim(c, |_| Ok(())))?;
+        #[cfg(feature = "boot-lab")]
+        eprintln!("claim {}", now());
         let authorized = || check(disk(lease.request())? == Request::Run, "startup cancelled");
         authorized()?;
         let evidence = b.audit(&candidate)?;
@@ -282,26 +288,30 @@ fn owner_main() -> Result<()> {
 
 fn supervise() -> Result<()> {
     let locked = disk(store()?.lock())?;
-    if disk(locked.ready())?.is_none() {
+    let Some(config) = disk(locked.ready())? else {
         disk(locked.reconcile(restore_model))?;
         if disk(locked.request())? == Request::Stop {
             disk(locked.stopped_unloaded())?;
         }
         return Ok(());
-    }
+    };
     let tv = startup::Tv::open();
     let stage = Stage::prepare()?;
     // The child independently acquires the lock and revalidates the
     // receipt and the staged image. No decision crosses this handoff.
     drop(locked);
-    let mut g = Guard::launch_owner(&stage)?;
+    let mut g = Guard::start_owner_pending(&stage)?;
+    // Sample once while the owner verifies the staged files. The sample is
+    // read-only. No ticket goes out before readiness and policy agreement.
+    let mut listener = startup::Listener::new(config.policy);
+    let mut initial = listener.sample(&tv)?;
+    g.expect("ready", 9500)?;
     g.send("begin")?;
     let mode = g.reply(3000)?;
     if mode == "skipped" {
         return g.join_exit();
     }
-    let policy = Policy::parse(&mode)?;
-    let mut listener = startup::Listener::new(policy);
+    check(Policy::parse(&mode)? == config.policy, "policy changed")?;
     let mut next = 0;
     loop {
         if now() >= next {
@@ -312,10 +322,18 @@ fn supervise() -> Result<()> {
                 _ => return Err("unexpected launcher state"),
             }
         }
-        let Some(candidate) = listener.sample(&tv)? else {
-            sleep(100);
-            continue;
+        let candidate = match initial.take() {
+            Some(c) => c,
+            None => match listener.sample(&tv)? {
+                Some(c) => c,
+                None => {
+                    sleep(100);
+                    continue;
+                }
+            },
         };
+        #[cfg(feature = "boot-lab")]
+        candidate.describe("controller");
         g.send(&format!("check {}", startup::Tv::ticket(&candidate)?))?;
         match g.reply(22_000)?.as_str() {
             "stopped" => return g.join_exit(),
@@ -334,7 +352,11 @@ fn supervise() -> Result<()> {
             .and_then(|s| s.parse::<u64>().ok())
             .filter(|n| *n != 0)
             .ok_or("no resident identity")?;
+        #[cfg(feature = "boot-lab")]
+        eprintln!("active {} {id}", now());
         startup::resume(&tv, &candidate, id)?;
+        #[cfg(feature = "boot-lab")]
+        candidate.describe("resident");
         loop {
             g.send("tick")?;
             match g.reply(20_000)?.as_str() {
@@ -351,6 +373,14 @@ pub(super) fn dispatch(mode: &str) -> Result<()> {
     match (mode, args.as_slice()) {
         #[cfg(feature = "boot-lab")]
         ("--c5-launch-lab-owner", []) => boot_lab::child(),
+        #[cfg(feature = "boot-lab")]
+        ("--c5-launch-observe", []) => trial::observe(),
+        #[cfg(feature = "boot-lab")]
+        ("--c5-launch-observe-owner", []) => trial::observer(),
+        #[cfg(feature = "boot-lab")]
+        ("--c5-launch-trial", []) => trial::once(),
+        #[cfg(feature = "boot-lab")]
+        ("--c5-launch-test-interruption", []) => trial::interrupt(),
         ("--c5-launch", []) => supervise(),
         ("--c5-launch-owner", []) => owner_main(),
         ("--c5-launch-arm", [mode, cycle]) => prepare(Config::parse(mode, cycle)?),

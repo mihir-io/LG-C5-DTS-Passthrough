@@ -87,6 +87,21 @@ enum Kind {
 }
 pub(in crate::device) struct Candidate(Kind);
 
+#[cfg(feature = "boot-lab")]
+impl Candidate {
+    pub(in crate::device) fn describe(&self, phase: &str) {
+        match &self.0 {
+            Kind::Quiet(_) => eprintln!("{phase} {} quiet", now()),
+            Kind::Stream(r) => eprintln!(
+                "{phase} {} {} rejected {}",
+                now(),
+                r.proof.sig.name,
+                r.proof.rejected
+            ),
+        }
+    }
+}
+
 fn active() -> Result<()> {
     let state = luna("power", json!({}))?;
     check(
@@ -111,9 +126,15 @@ fn identify(policy: Policy, after: u64, opening: Option<Opening>) -> Result<Cand
     let input = Frame::input()?;
     if let Some(sig) = first::hint(&input) {
         let s = Snapshot::capture(true)?;
-        let p = Proof::read(&s, first::lower_bound(after, now()))?;
+        let floor = opening
+            .as_ref()
+            .map_or_else(|| opening::history(after, now()), |v| v.history(after));
+        let p = Proof::read(&s, floor)?;
         check(p.sig.code == sig.code, "changed format")?;
         let deadline = opening::deadline(opening.as_ref(), &s, &p, now())?;
+        // At boot LG may still be publishing the DTS profile. Decline the
+        // candidate before sending a ticket or spending a permission.
+        p.context(&s, 0)?;
         return Ok(Candidate(Kind::Stream(Box::new(Rejected {
             snapshot: s,
             proof: p,

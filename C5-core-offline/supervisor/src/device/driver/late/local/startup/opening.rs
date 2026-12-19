@@ -6,6 +6,13 @@ use super::*;
 const ACTIVATION_LIMIT: u64 = 18_000_000;
 const CHECK_BUDGET: u64 = 5_000_000;
 
+// During boot the kernel can discard the first few seconds of the generic
+// 18 s history. Require coverage of every failure still eligible at the
+// first observation, plus the entire preceding codec-to-Start interval.
+pub(super) fn history(boundary: u64, seen: u64) -> u64 {
+    boundary.max(seen.saturating_sub(FRESH + evidence::PAIR_INTERVAL))
+}
+
 pub(super) struct Opening {
     seen: u64,
     awake: u64,
@@ -33,7 +40,7 @@ impl Opening {
         let seen = now();
         let rejected = rejection_time(
             &log,
-            first::lower_bound(0, seen),
+            history(0, seen),
             seen,
             evidence::service_pid(&services)?,
             slot,
@@ -42,7 +49,10 @@ impl Opening {
         .ok_or("missing initial rejection")?;
         check(fresh_at(rejected, seen), "late first observation")?;
         #[cfg(feature = "boot-lab")]
-        eprintln!("initial {}", seen - rejected);
+        {
+            eprintln!("initial {}", seen - rejected);
+            eprintln!("sample {seen} rejected {rejected}");
+        }
         Ok(Self {
             seen,
             awake: standby::awake(),
@@ -53,6 +63,10 @@ impl Opening {
             frame,
             link,
         })
+    }
+
+    pub(super) fn history(&self, after: u64) -> u64 {
+        history(after, self.seen)
     }
 
     fn matches(&self, s: &Snapshot, p: &Proof, elapsed: u64) -> bool {
@@ -135,6 +149,24 @@ pub(super) fn deadline(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn boot_history_covers_every_eligible_pair_even_after_log_rotation() {
+        let seen = 30_990_000;
+        let lines = "[13.866491] oldest\n\
+                     [18.687823] (3164:3399) alsa_decoder_codec codec 51 (DTS_HD) is not suppported\n\
+                     [18.687864] (3164:3399) alsa_decoder_start codec is not setted, index 1 .";
+        let floor = history(0, seen);
+        let pair = |start| rejection_time(lines, start, seen, 3164, 1, 51);
+        assert_eq!(pair(first::lower_bound(0, seen)), None);
+        assert_eq!(pair(floor), Some(18_687_864));
+        assert_eq!(floor, 16_840_000);
+        assert_eq!(pair(history(18_687_853, seen)), None);
+        assert_eq!(history(0, 1), 0);
+        assert_eq!(history(99, 1), 99);
+        let truncated = lines.replace("13.866491", "16.840001");
+        assert_eq!(rejection_time(&truncated, floor, seen, 3164, 1, 51), None);
+        assert!(!fresh_at(18_687_864, 32_687_864));
+    }
     #[test]
     fn boot_rejections_and_profile_change_on_the_c5() {
         // Normalized decoder events from two TrueHD+dts restarts. The job
