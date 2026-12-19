@@ -133,4 +133,32 @@ Version 0.1.3 ran on the reference TV with firmware 33.31.69. All actions used t
 | Close and reopen the app | The disabled state and receipt survived. Canceling removal kept all files intact. |
 | Restore TV and uninstall | The supervisor, module copy, startup entry, receipt and staging files were absent. Overview showed **Ready to install**. The separate control package remained installed. |
 
-The effective setting already matched the saved value. The original LG configuration files, EDID cache and Homebrew startup script kept their hashes and modification times. This exercised the path that skips a configuration write. Restoring a changed setting through the installed package still needs a live test. The [package notes](../webos/README.md) track the remaining checks.
+The effective setting already matched the saved value. The original LG configuration files, EDID cache and Homebrew startup script kept their hashes and modification times. This exercised the path that skips a configuration write.
+
+## Activation through the app on the C5
+
+The next trial used the same 0.1.3 package on firmware 33.31.69. It exercised **At power on** on a running TV, with a black picture on HDMI 3 and eARC confirmed on HDMI 2. It did not include a reboot. **Both playback checks passed with assistance.** Activation and removal still need a reliable way to refresh the formats that a connected HDMI source can see.
+
+### Startup and playback
+
+1. **Enable DTS** changed both the saved and effective model to `TrueHD+dts`. The TV and source still reported the original HDMI 3 EDID, including TrueHD and neither DTS format. The controller was waiting. The [startup check](src/device/standalone/native.rs) requires both formats on a connected, selected HDMI input.
+2. Switching eARC off and back on in Diagnostics refreshed the offer. Both the TV and source reported DTS and DTS-HD. The next check found an armed record without a running supervisor. The cause of the exit is unknown.
+3. We disabled and re-enabled through the app with RAM diagnostics on and supplied silent 48 kHz stereo PCM. The supervisor reported a successful audit, load and verification. This sequence does not isolate which steps were necessary.
+4. The source sent two separate 23-second silent bitstreams with its audio position advancing. The same driver stayed loaded. We checked the matched decoder, a new accepted output event, LG’s eARC format and an unmuted Pass-Through route for each.
+
+| Source | LG input and accepted event | LG output callback | Continuous stable interval |
+| --- | --- | --- | --- |
+| DTS core | DTS, decoder codec 48, event 5 | 2-channel carrier at 48 kHz | 43 observations over 13.13 s |
+| DTS-HD MA with verified lossless extension | DTS_HD, decoder codec 51, event 7 | 8-channel carrier at 192 kHz | 43 observations over 13.13 s |
+
+Neither stable interval showed a new underflow or a DSP reset. The carrier channel count describes the transport. The TV identified the second stream as DTS-HD. The MA identification comes from the source file. The test did not measure audible quality, receiver decoding or bit-for-bit preservation of the extension.
+
+### Disabling and restoring the HDMI offers
+
+**Disable DTS** blocked new starts. After the player closed, the app kept showing **Waiting for audio to stop**. The TV still reported PCM with a 192 kHz clock. The [release check](src/device/driver/late/local/startup.rs) requires zero audio data and clock values for silent release in the app. It also permits a verified, stable 48 kHz stereo PCM route when an HDMI input is in the foreground. Returning to HDMI 3 and sending silent stereo PCM allowed the supervisor to unload and restore `TrueHD` without forcing removal.
+
+On reopening, **DTS is off** and the original receipt matched. Canceling removal kept it intact. Confirming **Restore TV and uninstall** returned to **Ready to install**. The driver, job, installation directory, staged files and RAM event history were gone. HDMI 1 and 4 matched their original EDIDs. HDMI 2 and 3 still differed. The source on HDMI 3 continued to see both DTS formats.
+
+During a separate refresh, **eARC Support → Off** succeeded. Sound Out changed to TV Speaker and the [settings check](src/device/launcher/app/sound.rs) rejected the request to turn eARC back on when its two menu reads differed. The app showed **Change unconfirmed**. An independent test guard restored the original HDMI output and eARC preference. The app did not perform that last recovery by itself.
+
+**Final verification** matched the two original LG configuration files, EDID cache, startup script, four port EDIDs and all 24 control package files by hash. The original sound preferences, volume and eARC link were back. HDMI 3 advertised TrueHD without either DTS format, as confirmed from the source. Stock stereo PCM reached eARC with the driver absent. No project process remained after the control service idled out.
