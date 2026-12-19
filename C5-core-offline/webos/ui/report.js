@@ -11,11 +11,28 @@ const Report = (() => {
     }
     const files=[...r.stockModules,...r.audioLibraries].map(({name,present,fingerprint:f})=>
       [name,+present,...(f?[digest(f.sha256),f.bytes,+f.matches,f.elfBits,f.machine]:[])]);
-    return {schema:'c5-qr-v1',platform:r.platform,identityAvailable:r.identityAvailable,
+    const out={schema:'c5-qr-v1',platform:r.platform,identityAvailable:r.identityAvailable,
       kernelBuildMatches:r.kernelBuildMatches,kernelNotesSha256:r.kernelNotesSha256,
       kernelConfigSha256:r.kernelConfigSha256,moduleScanComplete:r.moduleScanComplete,
       supervisorSha256:r.supervisorSha256,interfaces:r.interfaces,
       columns:['name','present','sha256_base64','bytes','matches','elfBits','machine'],files};
+    if(r.verboseUnavailable) out.verboseUnavailable=true;
+    if(r.verbose) {
+      const {status,events}=r.verbose;
+      const allowed=new Set(['recording_started','enabled','listening','claimed','audit_complete','loaded',
+        'verified','standby','awake','retired','model_restored','disable_requested','stopped','refused']);
+      if(!['recording','stopped','expired','full'].includes(status)||!Array.isArray(events))
+        throw Error('Invalid history');
+      // Each row refers to the zero-based name table in this same report.
+      // Preserve order, repeated events and the original millisecond times.
+      const names=[],rows=events.map(({elapsed_ms:ms,event})=>{
+        if(!Number.isSafeInteger(ms)||ms<0||ms>=900000||!allowed.has(event)) throw Error('Invalid event');
+        if(!names.includes(event)) names.push(event);
+        return [ms,names.indexOf(event)];
+      });
+      if(rows.length) out.verbose={status,names,columns:['elapsed_ms','name_index'],events:rows};
+    }
+    return out;
   }
   function parts(r) {
     const text=JSON.stringify(compact(r));

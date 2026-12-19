@@ -46,11 +46,12 @@ function mock(init) {
     const method=uri.slice(app.length);
     if(store.fail===method) return {data:{ok:false,reason:'model restoration not confirmed'}};
     if(method==='soundRead') return {data:{settings:{...store.settings},returnPort:2,
-      link:store.settings.soundOutput==='external_arc'?(store.settings.eArcSupport==='on'?'eARC':'ARC'):null}};
+      link:!store.unconfirmed&&store.settings.soundOutput==='external_arc'?(store.settings.eArcSupport==='on'?'eARC':'ARC'):null}};
     if(Object.hasOwn(soundOps,method)) {
       const [k,v]=soundOps[method];
       store.writes.push([k,v]);
       if(!store.ignoreChange) store.settings[k]=v;
+      if(store.returnFallback&&method==='hdmi2Pcm') store.settings.soundOutput='tv_speaker';
       return {data:{changed:true,verified:true}};
     }
     switch(method) {
@@ -61,9 +62,13 @@ function mock(init) {
         hdmiInput:store.state==='loaded'?'dts_hd':null}};
       case 'check':return {data:{eligible:!store.blocked,reason:store.blocked?'unsupported television or firmware':null}};
       case 'verboseShow':return {data:store.trace};
-      case 'verboseOn':store.trace={active:true,events:[{elapsed_ms:4000,event:'loaded'}]};return {data:store.trace};
-      case 'verboseOff':store.trace={active:false,events:[]};return {data:store.trace};
-      case 'support':return {data:store.support};
+      case 'verboseOn':store.trace={active:true,status:'recording',events:[{elapsed_ms:0,event:'recording_started'},{elapsed_ms:4000,event:'loaded'}]};return {data:store.trace};
+      case 'verboseOff':store.trace={...store.trace,active:false,status:'stopped'};return {data:store.trace};
+      case 'verboseClear':store.trace={active:false,status:'empty',events:[]};return {data:store.trace};
+      case 'support': {
+        const {status,events}=store.trace;
+        return {data:{...store.support,...(events.length?{verbose:{status,events}}:{})}};
+      }
       case 'receipt':return {data:{filesMatch:store.filesMatch,activation:store.mode?{mode:store.mode}:null,
         installation:{receipt:'c5-launcher/installation.json',directories:['c5-launcher','c5-launcher/bin'],runtime:{temporaryDiagnostics:'/tmp/c5-dts-debug/trace',module:'earc_route'},
           files:['c5-launcher/bin/c5-supervisor','c5-launcher/bin/earc_route-5.4.ko','init.d/41-c5-dts'].map(path=>({path,mode:'0700',sha256:digest})),

@@ -100,6 +100,17 @@ fn fingerprint(bytes: &[u8], expected: &str) -> Value {
 fn accessible(p: &str) -> bool {
     Path::new(p).is_file()
 }
+// Consume only the typed trace reader. Never pass through file contents,
+// parser errors, filesystem paths or information from another log.
+fn add_history(report: &mut Value, trace: Result<Value>) {
+    match trace {
+        Ok(t) if t["events"].as_array().is_some_and(|rows| !rows.is_empty()) => {
+            report["verbose"] = json!({"status":t["status"],"events":t["events"]});
+        }
+        Ok(_) => {}
+        Err(_) => report["verboseUnavailable"] = json!(true),
+    }
+}
 pub(super) fn export() -> Value {
     let d = identity().unwrap_or(Value::Null);
     let release = text("/proc/sys/kernel/osrelease").unwrap_or_default();
@@ -123,7 +134,7 @@ pub(super) fn export() -> Value {
         .zip(known)
         .map(|(data, id)| data.windows(id.len()).any(|s| s == id));
     let sdk = platform(&d, release);
-    json!({"schema":"c5-support-v1","platform":sdk,
+    let mut report = json!({"schema":"c5-support-v1","platform":sdk,
         "identityAvailable":!d.is_null(),"kernelBuildMatches":kernel_matches,
         "kernelNotesSha256":notes.as_deref().map(sha),
         "kernelConfigSha256":raw("/proc/config.gz",4_194_304).ok().as_deref().map(sha),
@@ -135,11 +146,29 @@ pub(super) fn export() -> Value {
             "configurationService":model().is_ok(),"startupDirectory":Path::new(JOBS).is_dir(),
             "temporaryStorage":ram_ready(),
             "driverPresent":Path::new("/sys/module/earc_route").is_dir()},
-        "supervisorSha256":raw("/proc/self/exe",4_000_000).ok().as_deref().map(sha)})
+        "supervisorSha256":raw("/proc/self/exe",4_000_000).ok().as_deref().map(sha)});
+    add_history(&mut report, trace::retained());
+    report
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retained_history_is_included_even_after_logging_stops() {
+        let mut report = json!({});
+        add_history(&mut report, Ok(json!({"events":[],"status":"empty"})));
+        assert_eq!(report, json!({}));
+        for status in ["recording", "stopped", "full", "expired"] {
+            let rows = json!([{"elapsed_ms":0,"event":"recording_started"},{"elapsed_ms":456,"event":"loaded"}]);
+            let log =
+                json!({"status":status,"active":status=="recording","bytes":82,"events":rows});
+            add_history(&mut report, Ok(log));
+            assert_eq!(report["verbose"], json!({"status":status,"events":rows}));
+        }
+        let mut unavailable = json!({});
+        add_history(&mut unavailable, Err("private error"));
+        assert_eq!(unavailable, json!({"verboseUnavailable":true}));
+    }
     #[test]
     fn explicit_firmware_and_model_only() {
         let mut d = json!({"modelName":MODEL,"firmwareVersion":FIRMWARE,"returnValue":true});

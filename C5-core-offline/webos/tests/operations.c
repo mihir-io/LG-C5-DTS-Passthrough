@@ -26,6 +26,8 @@ int main(void) {
         assert(item && !available(item,false));
         assert(!strcmp(item->verb,"sound") && !strcmp(item->arg,settings[i]));
     }
+    assert(!strcmp(lookup(APP_ID,"verboseOff","{}")->arg,"off"));
+    assert(!strcmp(lookup(APP_ID,"verboseClear","{}")->arg,"clear"));
     assert(!lookup(APP_ID,"exec","{}"));
     assert(!lookup(APP_ID,"uninstall force","{}"));
     assert(!lookup(APP_ID,"enable","{}"));

@@ -138,36 +138,62 @@ const qt=k=>'[data-key="'+k+'"]';
     eq(await page.locator(qt('install')).count(),0);
     await click('nav-diagnostics');await click('trace');await title('Start verbose logging?');
     await click('option1');await idle();eq(await page.getAttribute(qt('trace'),'aria-checked'),'true');
+    async function verifyReport(state,expected) {
+      await click('report');await title('Support report');
+      const summary=await page.locator('.dialog .datum').last().innerText();
+      eq(summary.includes(expected.length?expected.length+' event':'No events in memory'),true);
+      await click('option1');await title('Report details');await checkLayout();
+      if(expected.length)eq((await page.locator('.dialog').innerText()).includes(expected[0].event),true);
+      await back();
+      await click('option2');await page.waitForSelector('#qr');await checkLayout();
+      const snippets=[];
+      for(let i=0;i<10;i++){
+        const pixels=await page.evaluate(()=>{
+          const el=document.querySelector('#qr'),size=el.width;
+          const b=el.getContext('2d').getImageData(0,0,size,size).data;
+          let string='';
+          for(let i=0;i<b.length;i+=4)string+=b[i]===255?'1':'0';
+          return {size,string};
+        });
+        const b=new Uint8ClampedArray(pixels.size**2*4);
+        for(let i=0;i<pixels.string.length;i++){b.fill(pixels.string[i]==='1'?255:0,i*4,i*4+3);b[i*4+3]=255;}
+        const decoded=jsQR(b,pixels.size,pixels.size);
+        assert(decoded,'undecodable QR');
+        snippets.push(decoded.data.replace(/^C5 \d+\/\d+\n/,''));
+        const next=page.getByRole('button',{name:'Next',exact:true});
+        if(!await next.count()) break;
+        await next.click();await checkLayout();
+      }
+      const qr=JSON.parse(snippets.join(''));
+      eq(qr.files.length,14); eq(qr.schema,'c5-qr-v1');
+      eq(Buffer.from(qr.files[1][2],'base64').toString('hex'),qr.supervisorSha256);
+      eq(/serialNumber|macAddress|\/usr\/lib|https?:/.test(JSON.stringify(qr)),false);
+      if(expected.length) {
+        eq(qr.verbose.status,state);
+        eq(qr.verbose.columns,['elapsed_ms','name_index']);
+        eq(qr.verbose.events.map(([elapsed_ms,i])=>({elapsed_ms,event:qr.verbose.names[i]})),expected);
+      } else eq('verbose' in qr,false);
+      console.log('Decoded '+state+' report with '+expected.length+' events in '+snippets.length+' code(s)');
+      await back();await back();await idle();
+    }
+    const recorded=await page.evaluate(()=>fixture.trace.events);
+    await verifyReport('recording',recorded);
+    await click('trace');await title('Stop verbose logging?');await click('option1');await idle();
+    eq(await page.getAttribute(qt('trace'),'aria-checked'),'false');
+    eq(await page.evaluate(()=>fixture.trace.events),recorded);
+    await verifyReport('stopped',recorded);
+    for(const status of ['expired','full']) {
+      const events=status==='full'?Array.from({length:410},(_,i)=>({elapsed_ms:i*2011,event:i%2?'awake':'retired'})):recorded;
+      await page.evaluate(trace=>fixture.trace=trace,{active:false,status,events});
+      await verifyReport(status,events);
+    }
+    await page.evaluate(events=>fixture.trace={status:'stopped',active:false,events},recorded);
     await click('events');await title('Event history');
     await click('option1');await title('Clear event history?');await click('option1');await idle();
     eq(await page.getAttribute(qt('trace'),'aria-checked'),'false');
-    await click('report');await title('Support report');
-    await click('option1');await title('Report details');await checkLayout();await back();
-    await click('option2');await page.waitForSelector('#qr');await checkLayout();
-    const snippets=[];
-    for(let i=0;i<4;i++){
-      const pixels=await page.evaluate(()=>{
-        const el=document.querySelector('#qr'),size=el.width;
-        const b=el.getContext('2d').getImageData(0,0,size,size).data;
-        let string='';
-        for(let i=0;i<b.length;i+=4)string+=b[i]===255?'1':'0';
-        return {size,string};
-      });
-      const b=new Uint8ClampedArray(pixels.size**2*4);
-      for(let i=0;i<pixels.string.length;i++){b.fill(pixels.string[i]==='1'?255:0,i*4,i*4+3);b[i*4+3]=255;}
-      const decoded=jsQR(b,pixels.size,pixels.size);
-      assert(decoded,'undecodable QR');
-      snippets.push(decoded.data.replace(/^C5 \d+\/\d+\n/,''));
-      const next=page.getByRole('button',{name:'Next',exact:true});
-      if(!await next.count()) break;
-      await next.click();await checkLayout();
-    }
-    const qr=JSON.parse(snippets.join(''));
-    eq(qr.files.length,14); eq(qr.schema,'c5-qr-v1');
-    eq(Buffer.from(qr.files[1][2],'base64').toString('hex'),qr.supervisorSha256);
-    eq(/serialNumber|macAddress|\/usr\/lib|https?:/.test(JSON.stringify(qr)),false);
-    console.log('Opt-in trace and full QR report decoded, '+snippets.length+' code(s)');
-    await back();await back();await click('nav-about');await checkLayout();
+    eq(await page.evaluate(()=>fixture.trace.events),[]);
+    await verifyReport('empty',[]);
+    await click('nav-about');await checkLayout();
     for(const [k,t] of [['privacy','Privacy and storage'],['credits','Software credits'],['formats','Audio outputs']]){
       await click(k);await title(t);
       if(k==='credits'){
@@ -226,10 +252,35 @@ const qt=k=>'[data-key="'+k+'"]';
     }
     await click('sound-0');await title('Sound Out');await click('option1');await checklist();
     eq((await writes()).at(-1),['soundOutput','external_optical']);
-    eq(await page.locator('.receiver').innerText(),'HDMI return unconfirmed');
+    eq(await page.locator('.receiver').innerText(),'Optical selected');
+    eq(await page.locator('.receiver .good').count(),1);
+    eq(await page.locator(qt('sound-0')+'.matched').count(),1);
+    eq(await page.locator(qt('sound-0')+' .note').innerText(),'Choose HDMI (ARC) Device or Optical for your receiver/soundbar.');
+    eq(await page.locator(qt('sound-2')+' .optional').count(),1);
+    await click('sound-0');await title('Sound Out');
+    eq((await page.locator('.dialog').innerText()).includes('HDMI (ARC) Device or Optical'),true);
+    await back();
     await click('sound-0');await click('option2');await checklist();eq((await writes()).at(-1),['soundOutput','tv_speaker']);
+    eq(await page.locator('.receiver').innerText(),'No passthrough output selected');
+    eq(await page.locator('.receiver .warm').count(),1);
+    eq(await page.locator(qt('sound-0')+'.matched').count(),0);
     await click('sound-1');await click('option2');await checklist();eq((await writes()).at(-1),['soundOutputDigital','pcm']);
     await click('sound-2');await click('option1');await checklist();eq((await writes()).at(-1),['eArcSupport','off']);
+    await start({returnFallback:true,unconfirmed:true});
+    await click('nav-diagnostics');await click('soundChecklist');await checklist();
+    eq(await page.locator('.receiver').innerText(),'HDMI (ARC) Device selected');
+    eq(await page.locator('.receiver .good').count(),1);
+    eq(await page.locator(qt('sound-0')+'.matched').count(),1);
+    await page.evaluate(()=>fixture.unconfirmed=false);
+    await click('sound-2');await click('option1');await checklist();
+    eq(await page.locator('.receiver').innerText(),'ARC connected · HDMI 2');
+    eq(await page.locator('.receiver .good').count(),1);
+    await click('sound-4');await title('HDMI 2 input format');
+    eq((await page.locator('.dialog').innerText()).includes('can switch to TV Speaker'),true);
+    await click('option1');await checklist();
+    eq(await page.locator('.receiver').innerText(),'No passthrough output selected');
+    eq((await page.locator('.checklist p').innerText()).includes('Select Sound Out'),true);
+    eq(await writes(),[['eArcSupport','off'],['inputAudioFormatHDMI2','pcm']]);
     for(const setup of [{root:false},{blocked:true}]){
       await start(setup);await click('nav-diagnostics');await click('soundChecklist');
       await title(setup.blocked?'Check required':'Access required');eq((await calls()).includes('soundRead'),false);eq(await writes(),[]);

@@ -113,6 +113,7 @@ h1{font-size:66px;line-height:1.13;font-weight:590;letter-spacing:-2.9px;margin:
 .checklist .row{height:92px;min-height:92px;gap:22px;padding:0 27px;border-radius:17px}
 .checklist .row>.icon:first-child{color:#ffbc93}
 .checklist .matched>.icon:first-child{color:var(--good)}
+.checklist .optional{width:29px;text-align:center;font-size:30px;flex:none}
 .checklist .row:focus>.icon:first-child{color:#343440}
 .checklist .emptyCheck{width:29px;height:29px;margin:0 4px;border-radius:50%;border:2.5px solid currentColor;opacity:.62}
 .checklist .row>.icon:last-child{width:25px}

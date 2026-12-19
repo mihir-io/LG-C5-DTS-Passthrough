@@ -22,6 +22,7 @@
     X(uninstall,   "uninstall",NULL) \
     X(verboseOn,   "verbose",  "on") \
     X(verboseOff,  "verbose",  "off") \
+    X(verboseClear,"verbose",  "clear") \
     X(verboseShow, "verbose",  "show") \
     X(soundRead,   "sound",    "read") \
     X(outputHdmi, "sound", "outputHdmi") \

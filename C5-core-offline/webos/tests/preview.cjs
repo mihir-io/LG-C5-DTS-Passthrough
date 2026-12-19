@@ -7,7 +7,7 @@ const mock=require('./fixture.cjs');
   try {
     const dir=path.resolve('build/screens');
     fs.mkdirSync(dir,{recursive:true});
-    for(const [name,setup] of Object.entries({overview:{},formats:{},credits:{},permission:{root:false},active:{mode:'power-on',state:'loaded'},startup:{},report:{},manage:{mode:'first-stream',state:'waiting'},diagnostics:{},confirm:{},blocked:{blocked:true},checklist:{},preference:{settings:{soundOutputDigital:'auto'}}})) {
+    for(const [name,setup] of Object.entries({overview:{},formats:{},credits:{},permission:{root:false},active:{mode:'power-on',state:'loaded'},startup:{},report:{trace:{active:false,status:'stopped',events:[{elapsed_ms:0,event:'recording_started'},{elapsed_ms:1087,event:'listening'}]}},manage:{mode:'first-stream',state:'waiting'},diagnostics:{},confirm:{},blocked:{blocked:true},checklist:{},optical:{settings:{soundOutput:'external_optical'}},speaker:{settings:{soundOutput:'tv_speaker'}},preference:{settings:{soundOutputDigital:'auto'}}})) {
       const page=await b.newPage({viewport:{width:1920,height:1080}});
       page.on('pageerror',e=>console.error('error',e));
       page.on('console',msg=>{if(msg.type()==='error')console.log(msg.text())});
@@ -17,7 +17,7 @@ const mock=require('./fixture.cjs');
       if(['startup','manage','diagnostics','report'].includes(name))
         await page.click('[data-key=nav-'+(name==='report'?'diagnostics':name)+']');
       if(name==='report'){await page.click('[data-key=report]');await page.waitForSelector('[data-key=option2]');}
-      if(['checklist','preference'].includes(name)){
+      if(['checklist','preference','optical','speaker'].includes(name)){
         await page.click('[data-key=nav-diagnostics]');
         await page.click('[data-key=soundChecklist]');
         await page.waitForSelector('[data-key=sound-0]');

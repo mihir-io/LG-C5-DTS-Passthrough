@@ -4,7 +4,7 @@
   const app=$('app'), modal=$('modal'), live=$('live');
   const labels={overview:'Overview',startup:'Startup',diagnostics:'Diagnostics',manage:'Manage',about:'About'};
   const modes={powerOn:'At power on',firstStream:'First DTS stream'};
-  const version='0.1.2';
+  const version='0.1.3';
   const formats='Pass DTS core over eARC, ARC or Optical.\nDTS-HD Master Audio requires eARC.';
   const escape=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const safeMode=mode=>mode==='first-stream'?'firstStream':'powerOn';
@@ -59,7 +59,7 @@
       case 'ready': return [badge('Compatibility verified'),'Ready to install',
         formats,['install','Install','install']];
       case 'disabled': return [badge('Installed','check'),'DTS is off',
-        'Enable passthrough to send DTS audio to your receiver. You can restore the original setting at any time.',['enable','Enable DTS','startup']];
+        'Enable passthrough to send DTS audio to your receiver/soundbar. You can restore the original setting at any time.',['enable','Enable DTS','startup']];
       case 'active': {
         const state=s.status.state;
         const status=state==='loaded'?'Driver loaded':state==='waiting'?'Listening for audio':state==='armed'?'Startup requested':'Checking audio';
@@ -90,10 +90,10 @@
         note(active()?'Changing modes requires a quiet audio path. You’ll confirm before the current driver is disabled.':
           'This selection applies when you enable DTS. Until then it lasts only while the app is open.'),'mode');
       case 'diagnostics': return screen('Diagnostics','Check your TV settings, review recent activity or create a support report.',
-        row('soundChecklist','check','TV sound checklist','Review and change Pass Through, eARC and each HDMI input format.')+
+        row('soundChecklist','check','TV sound checklist','Check Sound Out, Pass Through, eARC and HDMI input formats.')+
         row('compatibility','tv','TV compatibility','Check the firmware, audio service and driver status.')+
-        row('report','qr','Support report','Review device details and transfer a report by QR code.')+
-        row('trace','diagnostics','Verbose logging','Record events in memory for up to 15 minutes or 16 KB.',s.trace.active?'On':'Off','switch')+
+        row('report','qr','Support report','Preview device details and any events still in memory.')+
+        row('trace','diagnostics','Verbose logging','Record events in memory for up to 15 minutes or 16 KiB.',s.trace.active?'On':'Off','switch')+
         row('events','list','Event history','Review or clear the last diagnostic session.'),'','diagnostics');
       case 'manage': {
         let rows='';
@@ -251,7 +251,7 @@
     s.pending=true;
     const title={grant:'Requesting access',install:'Installing audio software',powerOn:'Enabling DTS',
       firstStream:'Enabling DTS',disable:'Restoring HDMI setting',uninstall:'Restoring your TV',
-      verboseOn:'Starting diagnostics',verboseOff:'Clearing diagnostics'}[method];
+      verboseOn:'Starting diagnostics',verboseOff:'Stopping logging',verboseClear:'Clearing event history'}[method];
     working(title,method==='grant'?'Waiting for Homebrew Channel':'Waiting for the local service');
     let again=false;
     try {
@@ -279,7 +279,7 @@
           }
         }
       }
-      if(method==='verboseOn'||method==='verboseOff') s.trace=await TV.request('verboseShow');
+      if(method==='verboseOn'||method==='verboseOff'||method==='verboseClear') s.trace=await TV.request('verboseShow');
       await readState();
       render();
       if(method==='uninstall') {
@@ -294,7 +294,7 @@
       } else {
         dismiss();
         toast(nextMode?'Startup mode updated':({grant:'Access verified',powerOn:'Startup requested',firstStream:'Startup requested',
-          disable:'Original setting restored',verboseOn:'Verbose logging on',verboseOff:'Event history cleared'}[method]));
+          disable:'Original setting restored',verboseOn:'Verbose logging on',verboseOff:'Logging stopped. Events kept in memory.',verboseClear:'Event history cleared'}[method]));
       }
     } catch(e) {
       try {await readState();} catch(_) {s.page='inconsistent';}
@@ -304,17 +304,18 @@
       if(!again) clearTimeout(quietTimer);
     }
   }
+  const traceStatus=state=>({recording:'Recording',stopped:'Stopped',full:'Size limit reached',expired:'Time limit reached'})[state]||'Off';
   function traceEvents(data,page=0) {
     const events=(data.events||[]).slice().reverse();
     const rows=events.slice(page*6,page*6+6);
-    const names={enabled:'DTS enabled',listening:'Listening for a signal',claimed:'Load permission used',audit_complete:'Driver checks passed',
+    const names={recording_started:'Recording started',enabled:'DTS enabled',listening:'Listening for a signal',claimed:'Load permission used',audit_complete:'Driver checks passed',
       loaded:'Driver loaded',verified:'Audio path verified',standby:'TV entered standby',awake:'TV awake',retired:'Driver released',
       model_restored:'Original HDMI setting restored',disable_requested:'Disable requested',stopped:'Supervisor stopped',refused:'Operation declined'};
     const controls=[['Close',dismiss]];
     if(page>0) controls.push(['Newer',()=>traceEvents(data,page-1)]);
     if((page+1)*6<events.length) controls.push(['Older',()=>traceEvents(data,page+1)]);
     if(events.length||data.active) controls.push(['Clear',()=>{dismiss();act('erase');}]);
-    dialog('Event history',txt(events.length?'Elapsed time from the start of logging, newest first.':
+    dialog('Event history',txt(events.length?traceStatus(data.status)+' · Newest first. Support reports include these events.':
       data.active?'No events yet. Start playback to record changes.':'Turn on verbose logging to record driver events in memory.')+
       rows.map(e=>pair((e.elapsed_ms/1000).toFixed(2)+' s',names[e.event]||'Event')).join(''),controls,{cls:'wide'});
   }
@@ -347,13 +348,17 @@
     }
     function preview() {
       const files=[...data.stockModules,...data.audioLibraries];
-      dialog('Support report',txt('Includes versions, interface checks and file fingerprints. No serial numbers, network addresses, firmware files or raw logs are included.')+
+      const n=data.verbose?.events.length||0;
+      const summary=data.verboseUnavailable?'Unavailable · omitted':n?n+(n===1?' event':' events')+' · '+traceStatus(data.verbose.status):'No events in memory';
+      dialog('Support report',txt('Includes software versions, system checks, file fingerprints and any events in memory. No serial numbers, network addresses, firmware or system logs.')+
         pair('Model',data.platform.model)+pair('Firmware',data.platform.firmware)+pair('Kernel version',data.platform.kernelVersion)+
         pair('Files identified',files.filter(f=>f.fingerprint).length+' of '+files.length)+
-        pair('Kernel build',data.kernelBuildMatches===null?'Unknown':data.kernelBuildMatches?'Matches reference':'Different build'),
+        pair('Kernel build',data.kernelBuildMatches===null?'Unknown':data.kernelBuildMatches?'Matches reference':'Different build')+
+        pair('Event history',summary),
         [['Close',dismiss],['View details',()=>detail(0)],['Show QR code',()=>qr(0),'primary']],{cls:'wide'});
     }
-    const list=[...Object.entries(data.platform),...Object.entries(data.interfaces),
+    const list=[...(data.verbose?.events||[]).map(e=>[e.elapsed_ms+' ms',e.event]),
+      ...Object.entries(data.platform),...Object.entries(data.interfaces),
       ...Object.entries(data).filter(([,value])=>typeof value!=='object'||value===null),
       ...[...data.stockModules,...data.audioLibraries].map(f=>[f.name,f.fingerprint?f.fingerprint.sha256:'Unavailable'])];
     function detail(i) {
@@ -409,7 +414,7 @@
         const description=s.reason?human(s.reason):s.page==='blocked'?human(s.checked?.reason):
           s.page==='permission'?'Allow access on Overview to run the full check.':s.page==='inconsistent'?'The TV needs a valid receipt and the original files to complete recovery. Keep existing files in place.':
           s.page==='ready'?'This TV passed initial checks. The driver checks the audio path again before loading.':
-          'The first release supports the tested LG OLED77C5PUA on firmware 33.31.69. Driver status alone cannot confirm sound at your receiver.';
+          'The first release supports the tested LG OLED77C5PUA on firmware 33.31.69. Driver status alone cannot confirm sound at your receiver/soundbar.';
         const names={loaded:'Driver loaded',disabled:'Disabled',armed:'Startup requested',waiting:'Listening',recovery_required:'Recovery required',
           restore_pending:'Restore pending',disabling:'Disabling',starting_or_releasing:'Starting or releasing',check_required:'Check required'};
         dialog('TV compatibility',txt(description)+pair('TV model',s.tv.name||'Unavailable')+
@@ -419,7 +424,7 @@
           [['Close',dismiss],['Support report',()=>{dismiss();act('report');}]],{cls:'wide'});break;
       }
       case 'formats':
-        info('Audio outputs',txt('Use a receiver that supports DTS. Automatic startup in this version requires an eARC connection.')+
+        info('Audio outputs',txt('Use a DTS-compatible receiver/soundbar. Automatic startup in this version requires an eARC connection.')+
           pair('HDMI eARC','DTS core and DTS-HD Master Audio')+
           pair('HDMI ARC','DTS core only')+pair('Optical','DTS core only')+
           pair('HDMI input format','Bitstream')+pair('Digital sound output','Pass Through')+
@@ -429,16 +434,18 @@
       case 'report':query('support','Preparing support report',report);break;
       case 'trace':
         if(!s.root) {info('Access required',txt('Allow the local service on Overview to use diagnostics.'));break;}
-        if(s.trace.active) {act('erase');break;}
-        confirm('Start verbose logging?', 'Record named events and elapsed times in RAM for up to 15 minutes or 16 KB. This replaces any existing session. The event history stays available until you clear it or restart the TV.', 'Start logging',()=>change('verboseOn'));break;
+        if(s.trace.active) {
+          confirm('Stop verbose logging?', 'Existing events stay in memory and will be included in support reports. Clear them in Event history to leave them out.', 'Stop logging',()=>change('verboseOff'));break;
+        }
+        confirm('Start verbose logging?', 'Record event names and elapsed times in RAM for up to 15 minutes or 16 KiB. This replaces the previous session. Reports include retained events even after logging stops.', 'Start logging',()=>change('verboseOn'));break;
       case 'events':
         if(!s.root){info('Access required',txt('Allow the local service on Overview to view diagnostic events.'));break;}
         query('verboseShow','Event history',data=>{s.trace=data;render();traceEvents(data);});break;
       case 'erase':
-        confirm('Clear event history?', 'Stop logging and delete the current events from memory.', 'Stop and clear',()=>change('verboseOff'),true);break;
+        confirm('Clear event history?', 'Stop logging and delete the events from memory. New reports will omit them.', 'Clear history',()=>change('verboseClear'),true);break;
       case 'privacy':
         info('Privacy and storage',txt('The app saves an installation receipt, startup permissions and the HDMI audio setting on the TV. It does not continuously log to flash.')+
-          txt('Optional diagnostics use memory. The support report contains software versions, compatibility checks and file fingerprints. You decide whether to share it.'));break;
+          txt('Support reports include versions, system checks, file fingerprints and events in RAM, even with logging off. Clear Event history to omit those events. Nothing is sent automatically.'));break;
       case 'credits':
         info('Software credits',txt('DTS Passthrough  ·  '+version+'  ·  @mihir-io')+
           pair('Driver port','@josippapez / dts_restore_plus  ·  GPL v2')+

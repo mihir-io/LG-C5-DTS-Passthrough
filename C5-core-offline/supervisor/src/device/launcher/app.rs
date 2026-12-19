@@ -285,7 +285,7 @@ fn manage(args: &[String]) -> Result<Value> {
         if verb == "uninstall" {
             check(absent()? && owner()? == 0, "driver still present")?;
             l.remove(&app)?;
-            trace::command("off")?;
+            trace::command("clear")?;
             return Ok(json!({"state":"removed","complete":true}));
         }
         check(verb == "status", "install first")?;
@@ -327,7 +327,7 @@ fn manage(args: &[String]) -> Result<Value> {
             || check(absent()? && owner()? == 0, "driver still present"),
             || model::restore(&original),
             || {
-                trace::command("off")?;
+                trace::command("clear")?;
                 l.remove(&installed)
             },
             verb == "uninstall",

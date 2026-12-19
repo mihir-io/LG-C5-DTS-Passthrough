@@ -1,6 +1,6 @@
 # DTS Passthrough for webOS
 
-Version 0.1.2 is an experimental control app for a specific LG C5 build. **DTS core** passed HDMI playback tests over eARC, ARC and Optical. **DTS-HD Master Audio** requires eARC. Automatic startup in this build requires eARC. For ARC or Optical the source must send a DTS core stream. The earlier HDMI information-panel experiment is separate. See the [controller checks and recovery contract](../supervisor/MANAGEMENT.md).
+Version 0.1.3 is an experimental control app for a specific LG C5 build. **DTS core** passed HDMI playback tests over eARC, ARC and Optical. **DTS-HD Master Audio** requires eARC. Automatic startup in this build requires eARC. For ARC or Optical the source must send a DTS core stream. The earlier HDMI information-panel experiment is separate. See the [controller checks and recovery contract](../supervisor/MANAGEMENT.md).
 
 ## What changes on the TV
 
@@ -27,22 +27,24 @@ The app can remain on screen during removal. Earlier code treated it like any un
 
 ## Diagnostics and privacy
 
-Open **Diagnostics → TV sound checklist** to compare saved settings with the eARC configuration. The connection badge comes from LG’s audio return controller. It is separate from the eARC toggle. A connected link does not prove that a particular format is playing.
+Open **Diagnostics → TV sound checklist** to review the selected output and input settings. HDMI and Optical both get a check mark. **TV Speaker** shows **No passthrough output selected**. The badge says *selected* until LG confirms an HDMI return link, then shows ARC or eARC and the HDMI port when available. Selecting Optical cannot confirm a physical link or decoder lock.
 
 | TV control | Recommended value | Scope |
 | --- | --- | --- |
-| Sound Out | HDMI (ARC) Device | Select the receiver output. Optical and TV Speaker are available as alternatives. |
+| Sound Out | HDMI (ARC) Device or Optical | Choose the connection to your receiver/soundbar. |
 | Digital Sound Output | Pass Through | Avoid conversion to another digital format. Auto and PCM are alternative preferences. |
-| eARC Support | On | Required for the automatic eARC path. |
-| HDMI input audio format | Bitstream | Choose this for each source that sends DTS. HDMI 1–4 are independent. A return port's input setting only applies when it is used as an input. |
+| eARC Support | On for eARC | Needed for DTS-HD MA and automatic startup in this build. Optional on Optical. |
+| HDMI input audio format | Bitstream | Choose this on each source that sends DTS. Changing the return port’s input format can switch Sound Out to TV Speaker. |
 
 Select a row, review the new value and confirm. Sound can pause or move to a different speaker. The app sends only one fixed LG preference per action. The controller checks the option is active and visible, checks for a changed menu and verifies the resulting setting twice. An unconfirmed change requires a refresh. Opening the checklist and selecting Cancel are read-only. These choices are ordinary TV preferences and remain after removing the app. They are separate from the managed `edidType` restoration.
 
-Verbose logging is off by default. It records named events and elapsed times in RAM for up to 15 minutes or 16 KiB. Clear it in Diagnostics. Setup and activation state still require durable writes.
+Verbose logging is off by default. It records event names and elapsed milliseconds in RAM for up to 15 minutes or 16 KiB. Stopping or reaching either limit keeps the history. Starting a new session replaces it. **Diagnostics → Event history → Clear** deletes it. Uninstalling the audio software or a full reboot also removes it. Setup and activation state still require durable writes.
 
-The optional report is generated locally. The viewer can review the fields and scan a QR code containing text. There is no automatic upload. It includes build information, interface availability and derived fingerprints of reference modules and audio libraries. It omits firmware contents, kernels, raw logs, network identifiers, serial numbers and EDID bytes. The report can identify a known build or narrow down differences. It cannot establish compatibility with a new binary on its own.
+The optional report is generated locally. The preview shows how many retained events it includes, even when logging is off. View details to inspect each entry. If history is unavailable the report says so and omits it. Clear the history and generate a fresh report to exclude existing events. There is no automatic upload. It includes build information, interface availability and derived fingerprints of reference modules and audio libraries. It omits firmware contents, kernels, raw logs, network identifiers, serial numbers and EDID bytes. The report can identify a known build or narrow down differences. It cannot establish compatibility with a new binary on its own.
 
 [Report encoding](ui/report.js) uses JSON schema `c5-qr-v1`. For multiple parts, preserve their order, remove the first line of each part and concatenate the remaining text without separators. Read file records with the included column names. Each recorded file digest uses Base64 of the SHA-256 bytes. A short row means the file was absent or could not be fingerprinted.
+
+When present, `verbose.status` is `recording`, `stopped`, `expired` or `full`. Each entry in `verbose.events` contains the elapsed milliseconds and a zero-based index into `verbose.names`. The rows are ordered and repeated names retain their own timing. A missing or empty history adds no fields. A read failure sets `verboseUnavailable`.
 
 ## Build on Linux
 
@@ -68,8 +70,10 @@ The package build checks the input pair, exercises service dispatch, builds the 
 
 ## Validation boundary
 
-- The browser test opened the UI extracted from the package with a simulated service. It passed 170 checks, including remote navigation, permission handling, setup, restoration, recovery after reinstall, display bounds, logo baseline alignment, QR decoding, all seven sound settings, stale values and rejected readbacks.
+- The browser test opened the UI extracted from the package with a simulated service. It passed 258 checks, including remote navigation, permission handling, setup, restoration, recovery after reinstall, display bounds, logo baseline alignment, QR decoding for active, stopped, expired, full and cleared histories, all seven sound settings, ARC and Optical selection, return-port speaker fallback, stale values and rejected readbacks.
 - On an OLED77C5PUA running 33.31.69, webOS registered the 0.1.0 ARM package and launched the app. The local service began unprivileged. After explicit approval, it ran with administrator access and the app showed **Compatibility verified** and **Ready to install**. A separate read-only check matched eight reference modules and six audio libraries. The 0.1.1 update exchanged only interface resources and package metadata. It launched successfully but the service started unprivileged again.
-- The C5 registered 0.1.2 and all 24 installed files matched the IPK. The packaged Rust controller read all seven preferences and reported the correct connection and port. An independent query to LG confirmed each value. We tested writes against simulated responses only. The next settings test should record and restore a single preference on an idle input.
+- The C5 registered 0.1.2 and all 24 installed files matched the IPK. Through the app, we changed all four HDMI inputs from Bitstream to PCM and back, tested Auto and PCM from Pass Through, switched eARC off and on, and selected Optical, TV Speaker and HDMI. The app and independent LG queries agreed on the requested changes. Cancel left the original input format intact.
+- Changing HDMI 2 to PCM on this C5 also switched the TV to its speakers. Bitstream alone left it there. Reselecting HDMI (ARC) Device restored eARC. The test restored all seven preferences, the prior output memory, AV sync, sound mode, volume and HDMI 3. The app now warns about the detected return port before a change.
+- LG registered 0.1.3 and all 24 files matched the verified package. The updated app launched without administrator permissions. On the TV, the packaged controller included the same recording event in the active and stopped support reports. Clear removed the RAM file and the next report omitted the event history.
 - The startup directory stayed empty, the driver stayed unloaded and the model remained `TrueHD`. The configuration databases, EDID cache and Homebrew startup script matched the pre-install baseline.
 - The next hardware check is a disabled audio installation followed by restoration and removal. The enabled lifecycle, package deletion and reinstall on a real TV, cold boot and extended standby still need verification with this package.
