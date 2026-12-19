@@ -107,6 +107,25 @@ LG presented its normal full stock HDMI 3 profile when that input was selected. 
 
 The input switches bracketed the experiment. Neither recovery requested a video change, HDMI renegotiation, service restart or source reopen. The source kernel log showed no display event in the test window. The C5 had a recurring HDMI receiver warning roughly every seven seconds that continued after cleanup. There was no correlated video reset in the retained log. The display was blanked and no frames were recorded, so a short flicker cannot be excluded.
 
+### Moving picture repeat
+
+**The viewer reported no flicker, blackout or pause during either recovery or driver removal.** This repeat used the same C5 driver, test guard and silent audio streams with the receiver muted. One continuous 48 fps H.264 video showed a moving sailboat, a sweeping marker and a frame number. Labels marked the two formats, driver load, decoder start, output reevaluation and unload. The observation excludes the deliberate HDMI input switches before and after the test.
+
+An initial attempt stopped before decoder Start when two valid source samples reported the same completed write count. The guard removed the driver and restored `TrueHD`. The external controller now checks more often and waits for a strictly higher count within the original 1.2 s limit. A stalled or late response still fails. This changed no TV code.
+
+| Completed repeat | DTS core | DTS-HD MA |
+|---|---:|---:|
+| Source frame at load cue | 771 | 1,503 |
+| Source frame at output reevaluation cue | 1,017 | 1,665 |
+| Source frame at unload cue | 1,179 | 1,838 |
+| Rejection to C5 eARC callback, including test checks | 7.383 s | 5.741 s |
+| Bypass match to C5 eARC callback | 34.7 ms | 107.0 ms |
+| Confirmed non-PCM carrier | 48 kHz | 192 kHz |
+
+The source painted all 2,219 decoded frames over 46.24 seconds. Cue numbers identify when a label appeared at the source. They are not synchronized measurements of the panel. The largest source frame interval after the first two frames was 34.6 ms during the HD unload. The observation supports visible continuity on this run. There was no capture of individual panel frames or audible recovery time.
+
+The C5 reported DSP bypass for both formats. All four EDIDs, both database hashes and the saved EDID cache matched the start of this repeat. The driver was absent, `TrueHD` was restored and HDMI 1 carried unmuted 48 kHz PCM. The six monitored services retained their PIDs with zero restarts. The DSP reset counter remained zero.
+
 ### Implications for startup
 
 A later supervisor could check once after its driver becomes ready and act only on an already-rejected live stream. A working stream or an ambiguous, stale or changed signal should be left alone. The lab relies on a cooperative source for proof of progress. Standalone operation still needs a reliable TV-local substitute, a check for concurrent LG route changes, and cold-start and resume tests with normal playback. The readbacks and writes do not form an atomic transaction with LG.
