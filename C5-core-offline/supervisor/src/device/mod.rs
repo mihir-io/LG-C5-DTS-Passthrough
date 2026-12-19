@@ -335,6 +335,8 @@ fn recovery_check() -> Result<()> {
 pub(super) fn run(mode: &str) -> Result<()> {
     match mode {
         "--c5-edid-replay" => edid::replay(),
+        "--c5-route-replay" => standalone::replay(),
+        "--c5-restore-replay" => edid::restore_replay(),
         "--c5-watch" => standalone::watch(false),
         "--c5-native-check" => standalone::rehearsal(),
         "--c5-native-run" => prepared_session(true, live::independent),

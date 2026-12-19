@@ -321,6 +321,7 @@ mod tests {
             present: true,
             role: "already_published",
             digest: id.clone(),
+            advertised: edid::Advertised::CoreAndHd,
             edit: Some(Edit {
                 original: block.clone(),
                 target: block,

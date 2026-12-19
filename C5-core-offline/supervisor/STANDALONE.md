@@ -11,6 +11,8 @@ The [Rust observer](src/device/standalone.rs) reads LG's foreground, digital sou
 | `--c5-watch` | Read-only observation until stopped. No stdin, workstation heartbeat, global deadline, input selection, settings changes or module load. Reports a change, then reports when it settles. |
 | `--c5-survey` | Five samples from the same observer. Requires stability at the end. |
 | `--c5-edid-replay` | Offline calculations only. Reads a bounded JSON array of captures with a socket number, hex data and an HD choice. It performs no hardware operations. |
+| `--c5-route-replay` | Offline stream of recorded or simulated input changes. Uses the same route assessment as the read-only watcher. |
+| `--c5-restore-replay` | Offline comparison of current and original input profiles. Returns a classification and, when possible, a predicted digest. No hardware access or publication. |
 | `--c5-edid-audit` | Checks the measured setup and exercises a separate recovery process with no EDID writes. |
 | `--c5-edid-exercise` | Lab-only publication trial. Requires the original measured C5, stock model and firmware, foreground HDMI 1 with PCM, eARC on HDMI 2, measured secondary input on HDMI 3, known profiles and absent test driver. Can cause HDMI renegotiation on the secondary input. |
 | `--c5-native-check` | Guarded profile and restoration rehearsal on the measured eARC setup. Changes the flash-backed model setting temporarily and selects HDMI 3 once. No audio driver. |
@@ -28,6 +30,58 @@ The observer can examine all four sockets. Only the [EIM experiment](src/device/
 4. When the session ends, remove the driver, restore the model, refresh stale LG profiles if needed and check stock PCM and the full saved snapshot. A mere readback of `TrueHD` can miss stale advertisements. In a permanent design, the setting could stay enabled while the driver is healthy. Retain a disable and failure path for withdrawing unsupported formats.
 
 The lab's entry and cleanup checks are tied to measured hardware. The observer and codec checks use socket numbers and the discovered return port. Unit tests cover late source detection across all four ports. HDMI 4 has no live source in these trials. An installed service would need general startup and restoration logic for other topologies.
+
+## Read-only diagnosis after a wake or a switch
+
+The [route assessment](src/device/standalone/policy.rs) in `--c5-watch` and `--c5-survey` distinguishes the current output limit, the selected input and four independent EDID readbacks. The `inputs` array lists HDMI 1 through HDMI 4 in socket order. Each detailed port also has an `advertised` field. This describes the actual CTA audio block, including unfamiliar HD descriptors. Missing or inconsistent LG service records cannot hide a broad input offer in a completed observation.
+
+| Observation | Interpretation |
+|---|---|
+| `settling` | The first sample after a change, missing read, clock reversal or gap over 12 seconds cannot inherit an earlier stable state. Per-port warnings appear immediately. |
+| `await_selection` / `await_lg` | A matching proposal and the previous driver EDID coexist. Wait for selection if inactive, then require a matching driver readback. |
+| `hd_on_core_route` | The input still offers HD on an output restricted to core. The first provisional EDID can already have reached a player. |
+| `unconfirmed_sink` | The format ceiling is distinct from receiver support. A regular ARC sink reporting only Dolby and PCM or an Optical connection supplies insufficient evidence. |
+| `stock` | The selected port has no DTS in its validated EDID, the model is TrueHD and no experimental driver was observed. Check the other ports and original settings separately. |
+| `driver_absent`, `driver_with_stock_model`, `unexpected_offer` | Model, module and source-facing capabilities can recover at different times. An inactive socket can also retain a stale DTS offer. |
+| `transport_present` | The selected input has an eligible profile, the expected model, a driver and a transport. This can still be PCM. A fresh format event and independent receiver evidence are separate checks. |
+
+Home, a lost source and another app can be observed without selecting an input. The assessment never loads, renews or removes a driver, changes an EDID, changes an input or writes a setting. The separate active playback trial still has its original hardware and duration limits.
+
+### Replaying observations on a Linux host
+
+Run the following in the supervisor directory with local fixture files. The private recordings are excluded from the repository. The packaged [route tests](src/device/standalone/policy/tests.rs) and [restore tests](src/device/edid/restore.rs) generate synthetic fixtures for all four inputs and run with `cargo test --locked`.
+
+```sh
+cargo run --locked -- --c5-route-replay < observations.ndjson
+cargo run --locked -- --c5-restore-replay < comparisons.json
+```
+
+Each route line is a JSON object with `at_us` in microseconds of boot time and a `sample` object. Use a null sample for a missed read. The replay takes its time from the records and never sleeps. Each record is bounded to 64 KiB. It emits one result per record.
+
+| Sample fields | Value |
+|---|---|
+| `front`, `model`, `driver` | Foreground string (`1` through `4`, `home`, `other` or `transition`), reported model string and numeric driver identity, zero when absent |
+| `levels`, `ports` | Four presence values of 0 or 1 and four complete 256- or 512-byte EDIDs encoded as hex strings, both in socket order |
+| `menu`, `state`, `info`, `controls` | Sound settings object, ARC state, ARC EDID information and HDMI service control rows as read by the observer |
+| `services`, `transport` | Numeric generation tag that changes on a service restart and a Boolean reporting whether the matching clock and transmitter were observed. Supply false if unverified. |
+
+The restoration input is a JSON array of up to 48 comparisons and 64 KiB total. Each entry contains `port`, full hex EDIDs `original` and `current`, Boolean `hd` for the previous offer, `published` for the full SHA-256 digest of its verified readback, and Boolean `same_context` for continuity of the session and connection. A missing receipt or changed context prevents reconstruction. Neither the flag nor matching bytes establish actual ownership.
+
+The [comparison](src/device/edid/restore.rs) checks the original and current CTA structures, socket address, speaker block, exact descriptor list and round trip. It only considers baselines without DTS. An unchanged full image returns `original`. An unchanged audio block under a different layout returns `original_audio`. A verified previous offer can produce `exact_candidate` or `changed_layout_review`. The latter computes a hypothetical digest using the current video layout. All remaining cases return a conflict or input error. **No case returns bytes to publish or authorizes a write.**
+
+### Offline validation of this revision
+
+The Linux builder passed 77 supervisor tests and six packet example tests, formatting and Clippy with warnings denied. Its native executable and the 32-bit ARM release under emulation agreed byte for byte on the following inputs.
+
+| Input | Result |
+|---|---|
+| 19 legacy recordings | All 2,249 decisions matched the earlier reference digest. All 34 injected faults stopped at the expected observation with the original reason. |
+| Eight archived EDIDs | Both targets reproduced all original profile calculations across four sockets and two return modes. |
+| 26 route observations | Four ARC recordings supplied before, restricted and restored profiles. The initial selected input offered HD in all four. After restriction both sources matched core. The receiver report still lacked explicit DTS confirmation. The final pair reconstructed a stock eARC view. The harness duplicated each snapshot for stability and supplied the recorded setup's cable roles. These are classification checks, not measured timings. |
+| 14 restore comparisons | Four recorded offers on HDMI 1 and 3 under ARC and eARC reproduced the original hashes. Four already-restored cases needed no change. Four simulated session changes returned conflicts. Two other HDMI 3 video layouts, 256 and 512 bytes, required review. Independent audio-block replacement produced the same two predicted hashes. |
+| 736 synthetic observations | One simulated hour at five-second intervals, a three-hour gap, a missing read, a receiver capability change, a service restart, driver removal and delayed EDID rollback. A fresh stability interval was required on return. The observer flagged a remaining stale offer on an inactive socket. |
+
+Both releases also rejected empty, oversized, unexpected-field and incomplete route inputs. The simulated hour advanced recorded timestamps. No linked device was put to sleep or woken. These checks establish controller behavior on supplied data. They leave real suspend and wake timing, long playback, automatic repair and boot installation untested.
 
 ## Deriving a profile
 

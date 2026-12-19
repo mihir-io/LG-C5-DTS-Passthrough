@@ -153,6 +153,36 @@ fn matches_offer(items: &[[u8; 3]], offer: Offer) -> bool {
         Offer::Core => sad(7) == Some([0x3d, 4, 0xc0]) && sad(11).is_none(),
     }
 }
+
+/// What the selected input actually advertises, even while the controller
+/// has no authority to plan a replacement (missing sink, PCM, stale cache).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Advertised {
+    NoDts,
+    Core,
+    CoreAndHd,
+    OtherCore,
+    OtherHd,
+    Unknown,
+}
+
+pub(super) fn advertised(port: usize, data: &[u8]) -> Result<Advertised> {
+    let l = parse(data, port)?;
+    let items = descriptors(&data[l.extension + l.start..l.extension + l.end])?;
+    Ok(if matches_offer(items, Offer::Hd) {
+        Advertised::CoreAndHd
+    } else if matches_offer(items, Offer::Core) {
+        Advertised::Core
+    } else if items.iter().any(|s| s[0] >> 3 == 11) {
+        Advertised::OtherHd
+    } else if items.iter().any(|s| s[0] >> 3 == 7) {
+        Advertised::OtherCore
+    } else {
+        Advertised::NoDts
+    })
+}
+
 pub(super) fn hex(data: &[u8]) -> String {
     use std::fmt::Write;
     data.iter()
@@ -221,10 +251,25 @@ pub(super) fn plan(port: usize, data: &[u8], offer: Offer) -> Result<Edit> {
     })
 }
 
+mod restore;
+pub(super) use restore::replay as restore_replay;
+
+fn cases<T: serde::de::DeserializeOwned>() -> Result<Vec<T>> {
+    use std::io::Read;
+    let mut raw = Vec::new();
+    std::io::stdin()
+        .take(65537)
+        .read_to_end(&mut raw)
+        .map_err(|_| "profile input")?;
+    check(raw.len() <= 65536, "profile input size")?;
+    let cases: Vec<T> = serde_json::from_slice(&raw).map_err(|_| "profile cases")?;
+    check((1..=48).contains(&cases.len()), "profile count")?;
+    Ok(cases)
+}
+
 /// Offline only. Accept one bounded set of captured EDIDs without any I/O
 /// to the device, even if invoked on a TV.
 pub(in crate::device) fn replay() -> Result<()> {
-    use std::io::Read;
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Case {
@@ -232,15 +277,7 @@ pub(in crate::device) fn replay() -> Result<()> {
         data: String,
         hd: bool,
     }
-    let mut raw = Vec::new();
-    std::io::stdin()
-        .take(65537)
-        .read_to_end(&mut raw)
-        .map_err(|_| "profile input")?;
-    check(raw.len() <= 65536, "profile input size")?;
-    let cases: Vec<Case> = serde_json::from_slice(&raw).map_err(|_| "profile cases")?;
-    check((1..=48).contains(&cases.len()), "profile count")?;
-    let edits = cases
+    let edits = cases::<Case>()?
         .into_iter()
         .map(|c| {
             plan(
@@ -255,3 +292,5 @@ pub(in crate::device) fn replay() -> Result<()> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(super) use tests::fixture;

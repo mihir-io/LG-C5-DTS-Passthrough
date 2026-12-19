@@ -41,6 +41,8 @@ The [isolated Optical diagnostic](src/device/optical/dark.rs) measures what happ
 
 ## Timing and standalone operation
 
+The [passive route assessment and offline restoration checks](STANDALONE.md#read-only-diagnosis-after-a-wake-or-a-switch) cover source changes, advisory output limits and stale EDIDs. The offline modes read stdin and write reports. They have no connection to the device control or driver loading paths.
+
 The current test controller has a fixed session budget. A slow start can end a test. Each guard also has its own timeout. The direct ARC experiment observes 620 ms of stable source presence after a change and bounds the wait for that observation. These numbers describe the measured lab setup.
 
 The [standalone observer](src/device/standalone.rs) waits indefinitely for a source or receiver. It discards stale samples and backs off on errors. Keep control requests and provisional audio callbacks individually bounded when connecting this observer to the playback path. Test slow wake, a delayed handshake, a late callback from a prior connection and permanent disconnection before enabling unattended playback.

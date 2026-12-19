@@ -4,9 +4,11 @@
 use super::*;
 mod exercise;
 mod native;
+mod policy;
 use edid::{Edit, Offer};
 pub(super) use exercise::{exercise, release_guard};
 pub(super) use native::{listen, prepare, rehearsal};
+pub(super) use policy::replay;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -113,6 +115,7 @@ struct Port {
     present: bool,
     role: &'static str,
     digest: String,
+    advertised: edid::Advertised,
     edit: Option<Edit>,
 }
 
@@ -135,6 +138,33 @@ fn row<'a>(list: &'a Value, key: &str, p: usize) -> Result<&'a Value> {
     Ok(r)
 }
 impl Inputs<'_> {
+    fn generation(&self, state: &Value, services: &Value) -> String {
+        sha(json!([
+            services,
+            self.menu,
+            self.links,
+            state["arcActivation"],
+            state["advancedEarcCapability"],
+            self.info["edidInfo"],
+            self.controls
+        ])
+        .to_string()
+        .as_bytes())
+    }
+
+    // Preserve the driver readback even if LG's control record is stale.
+    // In particular, an HD offer on a limited output must remain visible.
+    fn inspect(&self, number: usize, data: &[u8]) -> Port {
+        self.port(number, data).unwrap_or_else(|role| Port {
+            number,
+            present: self.links[number - 1] == 1,
+            role,
+            digest: sha(data),
+            advertised: edid::advertised(number, data).unwrap_or(edid::Advertised::Unknown),
+            edit: None,
+        })
+    }
+
     fn port(&self, number: usize, data: &[u8]) -> Result<Port> {
         let o = self.route;
         check((1..=4).contains(&number), "source port")?;
@@ -143,6 +173,7 @@ impl Inputs<'_> {
             present: self.links[number - 1] == 1,
             role: "suspended",
             digest: sha(data),
+            advertised: edid::advertised(number, data).unwrap_or(edid::Advertised::Unknown),
             edit: None,
         };
         port.role = if Some(number) == o.sink {
@@ -249,14 +280,7 @@ fn observe() -> Result<View> {
     for p in 1..=4 {
         let x = text(&format!("/proc/lg/hdmi20/port{}/edid", driver_index(p)?))?;
         let b = edid_bytes(&x)?;
-        let port = inputs.port(p, &b).unwrap_or_else(|role| Port {
-            number: p,
-            present: links[p - 1] == 1,
-            role,
-            digest: sha(&b),
-            edit: None,
-        });
-        ports.push(port);
+        ports.push(inputs.inspect(p, &b));
     }
     let transport = if let Ok(n @ 1..=4) = front.parse::<usize>() {
         let f = Frame::read(n)?;
@@ -275,17 +299,7 @@ fn observe() -> Result<View> {
     } else {
         false
     };
-    let generation = sha(json!([
-        services()?,
-        settings,
-        links,
-        state["arcActivation"],
-        state["advancedEarcCapability"],
-        info["edidInfo"],
-        records
-    ])
-    .to_string()
-    .as_bytes());
+    let generation = inputs.generation(&state, &services()?);
     check(
         front == foreground()?
             && links == levels()?
@@ -355,11 +369,8 @@ pub(super) fn watch(survey: bool) -> Result<()> {
         let start = now();
         let (event, delay) = match observe() {
             Ok(view) => {
-                let stable = tracker.see(now(), view.clone());
-                (
-                    json!({"epoch":tracker.epoch,"stable":stable,"view":view}),
-                    if stable && !survey { 5000 } else { 750 },
-                )
+                let event = policy::sample(&mut tracker, now(), &view);
+                (event, if tracker.stable && !survey { 5000 } else { 750 })
             }
             Err(e) => (json!({"waiting":e}), tracker.invalidate()),
         };

@@ -1,5 +1,5 @@
 use super::*;
-fn fixture(port: usize, off: usize, sound: &str) -> Vec<u8> {
+pub(in crate::device) fn fixture(port: usize, off: usize, sound: &str) -> Vec<u8> {
     let mut b = vec![0u8; if off == 128 { 256 } else { 512 }];
     b[1..7].fill(255);
     b[126] = (b.len() / 128 - 1) as u8;
