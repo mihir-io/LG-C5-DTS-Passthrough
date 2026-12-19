@@ -1,0 +1,357 @@
+//! The same Rust executable has two processes. The listener observes the
+//! source. The independent owner holds the directory lock, spends the
+//! permission, verifies the live candidate and controls driver retirement.
+//! No service installer, shell command, module path or EDID is read from disk.
+use super::*;
+use driver::late::local::startup;
+use guard::{receive, say, Guard};
+use state::{Locked, Request, Store};
+use std::os::unix::fs::MetadataExt;
+use std::sync::mpsc::Receiver;
+
+mod package;
+mod state;
+pub(super) use package::Stage;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Policy {
+    PowerOn,
+    FirstStream,
+}
+impl Policy {
+    fn name(self) -> &'static str {
+        match self {
+            Self::PowerOn => "power-on",
+            Self::FirstStream => "first-stream",
+        }
+    }
+    fn parse(s: &str) -> Result<Self> {
+        match s {
+            "power-on" => Ok(Self::PowerOn),
+            "first-stream" => Ok(Self::FirstStream),
+            _ => Err("invalid startup mode"),
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cycle {
+    Once,
+    Recurring,
+}
+impl Cycle {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Once => "once",
+            Self::Recurring => "recurring",
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Config {
+    policy: Policy,
+    cycle: Cycle,
+}
+impl Config {
+    fn parse(mode: &str, cycle: &str) -> Result<Self> {
+        let policy = Policy::parse(mode)?;
+        let cycle = match cycle {
+            "once" => Cycle::Once,
+            "recurring" => Cycle::Recurring,
+            _ => return Err("choose once or recurring"),
+        };
+        Ok(Self { policy, cycle })
+    }
+}
+
+fn disk<T>(r: std::io::Result<T>) -> Result<T> {
+    r.map_err(|_| "launcher lock or state check failed")
+}
+
+// An installation supplies a private, durable working directory. The
+// launcher stages the pinned pair in RAM only for an authorized start.
+// No fallback to /tmp for permits and no automatic creation of a location.
+fn store() -> Result<Store> {
+    let path = disk(std::env::current_dir())?;
+    check(
+        path.file_name().is_some_and(|s| s == "c5-launcher")
+            && rustix::process::geteuid().is_root(),
+        "launcher directory",
+    )?;
+    let build = format!(
+        "33.31.69:{}:{}",
+        driver::IMAGE,
+        sha(&raw("/proc/self/exe", 4_000_000)?)
+    );
+    let d = disk(Store::open(&path, build, 0))?;
+    disk(d.durable())?;
+    Ok(d)
+}
+fn stage() -> Result<()> {
+    let exe = disk(std::env::current_exe())?;
+    let dir = exe.parent().ok_or("no stage")?;
+    let m = disk(dir.symlink_metadata())?;
+    check(
+        m.is_dir()
+            && m.uid() == 0
+            && m.mode() & 0o7777 == 0o700
+            && dir.parent() == Some(std::path::Path::new("/tmp"))
+            && dir
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("c5-rust."))
+            && exe.ends_with("c5-supervisor"),
+        "private RAM stage",
+    )?;
+    // Called before spawning the owner's pipe reader.
+    disk(std::env::set_current_dir(dir))?;
+    driver::compatible()
+}
+
+fn model_ok(enabled: bool) -> Result<()> {
+    let (name, digest) = if enabled {
+        (profile::TRIAL, profile::CHANGED)
+    } else {
+        ("TrueHD", FACTORY)
+    };
+    check(
+        model()? == name && database()? == [DB, digest] && owner()? == 0 && absent()?,
+        "model or driver changed",
+    )
+}
+fn restore_model() -> std::io::Result<()> {
+    // No configuration rollback until the original software, absent
+    // module and owned model are proven. Never restore a database image.
+    system()
+        .and_then(|_| check(owner()? == 0 && absent()?, "driver not retired"))
+        .and_then(|_| profile::to_model(false))
+        .and_then(|_| model_ok(false))
+        .map_err(std::io::Error::other)
+}
+fn restore(locked: &Locked) -> Result<()> {
+    disk(locked.retire(restore_model))
+}
+fn disable() -> Result<()> {
+    let d = store()?;
+    disk(d.signal(Request::Disable))?;
+    // If the owner is resident it will see the veto on its next tick.
+    // Otherwise reconcile the saved LG field now. Keep the veto in either case.
+    match d.lock() {
+        Ok(l) => disk(l.reconcile(restore_model)).map(drop),
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(()),
+        Err(_) => Err("cannot verify disabled state"),
+    }
+}
+fn prepare(c: Config) -> Result<()> {
+    let state = store()?;
+    let locked = disk(state.lock())?;
+    driver::references()?;
+    package::verify()?;
+    model_ok(false)?;
+    disk(locked.prepare(c, || {
+        profile::to_model(true)
+            .and_then(|_| model_ok(true))
+            .map_err(std::io::Error::other)
+    }))
+}
+
+// Keep idle polling independent of the persistence operations. The only
+// messages which can lead to a claim are fixed-size, fresh ticket digests.
+pub(super) trait Backend {
+    type Candidate;
+    fn identify(&self, policy: Policy) -> Result<Self::Candidate>;
+    fn ticket(c: &Self::Candidate) -> Result<String>;
+    fn audit(&self, c: &Self::Candidate) -> Result<String>;
+    fn verify(&self, c: &Self::Candidate) -> Result<()>;
+    fn run(
+        &self,
+        c: &Self::Candidate,
+        original: &str,
+        work: impl FnOnce(u64) -> Result<()>,
+    ) -> Result<()>;
+    fn healthy(&self, id: u64) -> Result<()>;
+    fn can_release(&self, id: u64) -> bool;
+    fn released(&self) -> Result<()>;
+}
+
+trait Wire {
+    fn read(&mut self, seconds: u64) -> Result<String>;
+    fn send(&mut self, value: &str) -> Result<()>;
+}
+struct Pipe(Receiver<String>);
+impl Wire for Pipe {
+    fn read(&mut self, seconds: u64) -> Result<String> {
+        self.0
+            .recv_timeout(Duration::from_secs(seconds))
+            .map_err(|_| "launcher lost or timed out")
+    }
+    fn send(&mut self, value: &str) -> Result<()> {
+        say(value)
+    }
+}
+
+fn owner_loop<B: Backend>(locked: Locked, b: &B, pipe: &mut impl Wire) -> Result<()> {
+    let Some(c) = disk(locked.ready())? else {
+        return pipe.send("skipped");
+    };
+    pipe.send(c.policy.name())?;
+    loop {
+        let message = pipe.read(25)?;
+        if disk(locked.request())? != Request::Run {
+            disk(locked.stopped_unloaded())?;
+            return pipe.send("stopped");
+        }
+        if message == "tick" {
+            pipe.send("listening")?;
+            continue;
+        }
+        let digest = message
+            .strip_prefix("check ")
+            .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or("bad startup ticket")?;
+        let candidate = match b.identify(c.policy) {
+            Ok(s) if B::ticket(&s)? == digest => s,
+            _ => {
+                pipe.send("changed")?;
+                continue;
+            }
+        };
+        b.verify(&candidate)?;
+        let lease = disk(locked.claim(c, |_| Ok(())))?;
+        let authorized = || check(disk(lease.request())? == Request::Run, "startup cancelled");
+        authorized()?;
+        let evidence = b.audit(&candidate)?;
+        authorized()?;
+        b.verify(&candidate)?;
+        pipe.send("audited")?;
+        check(pipe.read(9)? == "confirmed", "no activation confirmation")?;
+        b.verify(&candidate)?;
+        authorized()?;
+        b.run(&candidate, &evidence, |id| {
+            check(id != 0, "missing owner")?;
+            b.healthy(id)?;
+            authorized()?;
+            pipe.send(&format!("active {id}"))?;
+            loop {
+                check(pipe.read(25)? == "tick", "unexpected resident request")?;
+                b.healthy(id)?;
+                if disk(lease.request())? != Request::Run {
+                    // Stay supervised through a movie. A quiet candidate
+                    // still has to pass the driver's full retirement check.
+                    if b.can_release(id) {
+                        break;
+                    }
+                    pipe.send("draining")?;
+                    continue;
+                }
+                pipe.send("resident")?;
+            }
+            Ok(())
+        })?;
+        b.released()?;
+        disk(lease.clean_exit())?;
+        return pipe.send("stopped");
+    }
+}
+
+fn owner_main() -> Result<()> {
+    let d = store()?;
+    let locked = disk(store()?.lock())?;
+    if disk(locked.ready())?.is_some() {
+        stage()?;
+    }
+    let mut pipe = Pipe(receive(std::io::stdin())?);
+    say("ready")?;
+    check(pipe.read(5)? == "begin", "launcher handshake")?;
+    let outcome = owner_loop(locked, &startup::Tv, &mut pipe);
+    // Reopen exclusively. A competing launcher, changed mount, corrupt
+    // receipt or a still-busy driver vetoes recovery. No automatic rearm.
+    let final_lock = disk(d.lock())?;
+    disk(final_lock.reconcile(restore_model))?;
+    outcome
+}
+
+fn supervise() -> Result<()> {
+    let locked = disk(store()?.lock())?;
+    if disk(locked.ready())?.is_none() {
+        disk(locked.reconcile(restore_model))?;
+        if disk(locked.request())? == Request::Stop {
+            disk(locked.stopped_unloaded())?;
+        }
+        return Ok(());
+    }
+    let stage = Stage::prepare()?;
+    // The child independently acquires the lock and revalidates the
+    // receipt and the staged image. No decision crosses this handoff.
+    drop(locked);
+    let mut g = Guard::launch_owner(&stage)?;
+    g.send("begin")?;
+    let mode = g.reply(3000)?;
+    if mode == "skipped" {
+        return g.join_exit();
+    }
+    let policy = Policy::parse(&mode)?;
+    let mut listener = startup::Listener::new(policy);
+    let mut next = 0;
+    loop {
+        if now() >= next {
+            g.send("tick")?;
+            match g.reply(12_000)?.as_str() {
+                "stopped" => return g.join_exit(),
+                "listening" => next = now() + 1_000_000,
+                _ => return Err("unexpected launcher state"),
+            }
+        }
+        let Some(candidate) = listener.sample()? else {
+            sleep(100);
+            continue;
+        };
+        g.send(&format!("check {}", startup::Tv::ticket(&candidate)?))?;
+        match g.reply(22_000)?.as_str() {
+            "stopped" => return g.join_exit(),
+            "changed" => {
+                sleep(250);
+                continue;
+            }
+            "audited" => (),
+            _ => return Err("launcher audit failed"),
+        }
+        startup::Tv.verify(&candidate)?;
+        g.send("confirmed")?;
+        let ack = g.reply(17_000)?;
+        let id = ack
+            .strip_prefix("active ")
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|n| *n != 0)
+            .ok_or("no resident identity")?;
+        startup::resume(candidate, id)?;
+        loop {
+            g.send("tick")?;
+            match g.reply(20_000)?.as_str() {
+                "stopped" => return g.join_exit(),
+                "resident" | "draining" => sleep(1000),
+                _ => return Err("resident owner lost"),
+            }
+        }
+    }
+}
+
+pub(super) fn dispatch(mode: &str) -> Result<()> {
+    let args: Vec<_> = std::env::args().skip(2).collect();
+    match (mode, args.as_slice()) {
+        ("--c5-launch", []) => supervise(),
+        ("--c5-launch-owner", []) => owner_main(),
+        ("--c5-launch-arm", [mode, cycle]) => prepare(Config::parse(mode, cycle)?),
+        ("--c5-launch-stop", []) => disk(store()?.signal(Request::Stop)),
+        ("--c5-launch-disable", []) => disable(),
+        ("--c5-launch-retire", []) => restore(&disk(store()?.lock())?),
+        ("--c5-launch-status", []) => {
+            let d = store()?;
+            let state = disk(d.status())?
+                .map(|(k, c)| json!({"phase":k,"mode":c.policy.name(),"cycle":c.cycle.name()}));
+            report(&json!({"receipt":state,"request":format!("{:?}",disk(d.request())?)}))
+        }
+        _ => Err("invalid launcher arguments"),
+    }
+}
+
+#[cfg(test)]
+mod tests;

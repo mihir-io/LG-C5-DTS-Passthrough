@@ -41,7 +41,13 @@ impl Guard {
         // exits. A surviving model guard still needs to spawn the setting
         // guard for LG's refresh. Open our own mapped image directly, even
         // if its old pathname has disappeared or has been reused.
-        let mut p = Command::new("/proc/self/exe")
+        Self::spawn(std::path::Path::new("/proc/self/exe"), mode)
+    }
+    pub fn launch_owner(stage: &launcher::Stage) -> Result<Self> {
+        Self::spawn(&stage.worker(), "--c5-launch-owner")
+    }
+    fn spawn(image: &std::path::Path, mode: &str) -> Result<Self> {
+        let mut p = Command::new(image)
             .arg(mode)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -53,17 +59,18 @@ impl Guard {
         g.expect("ready", 9500)?;
         Ok(g)
     }
-    pub fn expect(&mut self, label: &str, ms: u64) -> Result<()> {
-        let m = self
-            .rx
+    pub fn reply(&mut self, ms: u64) -> Result<String> {
+        self.rx
             .recv_timeout(Duration::from_millis(ms))
             .map_err(|e| match e {
                 std::sync::mpsc::RecvTimeoutError::Timeout => "guard timeout",
                 std::sync::mpsc::RecvTimeoutError::Disconnected => {
                     "guard exited without acknowledgement"
                 }
-            })?;
-        check(m == label, "guard reply")
+            })
+    }
+    pub fn expect(&mut self, label: &str, ms: u64) -> Result<()> {
+        check(self.reply(ms)? == label, "guard reply")
     }
     pub fn send(&mut self, line: &str) -> Result<()> {
         let out = self.tx.as_mut().ok_or("no watchdog")?;
@@ -76,9 +83,13 @@ impl Guard {
     pub fn disconnect(self) -> Result<()> {
         self.join("recovered")
     }
-    fn join(mut self, line: &str) -> Result<()> {
+    pub fn join(mut self, line: &str) -> Result<()> {
         self.tx.take();
         self.expect(line, 67000)?;
+        self.join_exit()
+    }
+    pub fn join_exit(mut self) -> Result<()> {
+        self.tx.take();
         check(
             self.p.wait().map_err(|_| "guard wait")?.success(),
             "watchdog refused release",

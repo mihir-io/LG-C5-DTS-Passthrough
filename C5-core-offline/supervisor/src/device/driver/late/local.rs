@@ -5,6 +5,7 @@ mod endurance;
 mod evidence;
 mod first;
 mod standby;
+pub(in crate::device) mod startup;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::device) enum Trial {
     Short,

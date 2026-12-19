@@ -5,6 +5,7 @@ mod driver;
 mod edid;
 mod guard;
 mod io;
+mod launcher;
 mod live;
 mod optical;
 mod optical_profile;
@@ -363,6 +364,7 @@ fn recovery_check() -> Result<()> {
 }
 pub(super) fn run(mode: &str) -> Result<()> {
     match mode {
+        mode if mode.starts_with("--c5-launch") => launcher::dispatch(mode),
         "--c5-edid-replay" => edid::replay(),
         "--c5-generate-replay" => standalone::generate_replay(),
         "--c5-first-replay" => standalone::first_replay(),

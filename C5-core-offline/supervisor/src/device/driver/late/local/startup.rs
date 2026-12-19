@@ -1,0 +1,341 @@
+//! Untimed startup for the qualified eARC path. The listener cannot insert
+//! or remove anything. A second process reconstructs the candidate without
+//! accepting a port, codec, mixer operation or address over the pipe.
+use super::*;
+use crate::device::launcher::{Backend, Policy};
+
+pub(in crate::device) struct Tv;
+
+#[derive(Clone, PartialEq, Debug)]
+struct Quiet {
+    front: String,
+    state: Idle,
+    underflow: u64,
+    offer: String,
+    first: String,
+}
+
+fn read_quiet(id: u64) -> Result<Quiet> {
+    let front = foreground()?;
+    // Home has no source. Frame::read still needs a valid EDID index to
+    // sample the shared decoder graph. Never attribute PCM to that index.
+    let port = match front.as_str() {
+        "home" => 1,
+        p => p
+            .parse::<usize>()
+            .ok()
+            .filter(|i| (1..=4).contains(i))
+            .ok_or("no stable foreground")?,
+    };
+    let f = Frame::read(port)?;
+    let state = idle_state(&f, port).ok_or("active decoder")?;
+    check(
+        f.owner == id
+            && foreground()? == front
+            && match state {
+                Idle::Pcm(slot) => {
+                    front != "home"
+                        && slot < 2
+                        && f.hdmi[3] == "48000"
+                        && f.outputs.3[1..] == ["1", "2"]
+                        && f.decoders[slot][4] == "2"
+                }
+                Idle::Silent => f.hdmi[1] == "0" && f.hdmi[3..] == ["0", "0", "0"],
+            },
+        "startup graph not quiet",
+    )?;
+    Ok(Quiet {
+        front,
+        state,
+        underflow: f.underflow()?,
+        offer: f.edid,
+        first: f.input1,
+    })
+}
+
+struct Waiting {
+    route: String,
+    before: Quiet,
+}
+struct Rejected {
+    snapshot: Snapshot,
+    proof: Proof,
+}
+enum Kind {
+    Quiet(Waiting),
+    Stream(Box<Rejected>),
+}
+pub(in crate::device) struct Candidate(Kind);
+
+fn active() -> Result<()> {
+    let state = luna("power", json!({}))?;
+    check(
+        state["state"] == "Active" && state.get("processing").is_none(),
+        "power transition",
+    )
+}
+fn preconditions() -> Result<()> {
+    active()?;
+    idle::health()?;
+    check(
+        owner()? == 0
+            && absent()?
+            && model()? == profile::TRIAL
+            && database()? == [DB, profile::CHANGED],
+        "startup ownership",
+    )
+}
+
+fn identify(policy: Policy, after: u64) -> Result<Candidate> {
+    preconditions()?;
+    let input = Frame::input()?;
+    if let Some(sig) = first::hint(&input) {
+        let s = Snapshot::capture(true)?;
+        let p = Proof::detect(&s, first::lower_bound(after, now()))?;
+        check(p.sig.code == sig.code, "changed format")?;
+        return Ok(Candidate(Kind::Stream(Box::new(Rejected {
+            snapshot: s,
+            proof: p,
+        }))));
+    }
+    check(policy == Policy::PowerOn, "no first DTS stream")?;
+    let before = read_quiet(0)?;
+    let route = standalone::startup_ready()?;
+    check(read_quiet(0)? == before, "no stable startup graph")?;
+    Ok(Candidate(Kind::Quiet(Waiting { route, before })))
+}
+
+pub(in crate::device) struct Listener {
+    policy: Policy,
+    window: first::Window,
+    next: u64,
+    previous: Option<(String, Value)>,
+}
+
+impl Listener {
+    pub(in crate::device) fn new(policy: Policy) -> Self {
+        Self {
+            policy,
+            window: first::Window::new(0),
+            next: 0,
+            previous: None,
+        }
+    }
+
+    // First sample may cover a stream rejected just before the service
+    // started. A subsequent source or service transition resets the evidence.
+    fn boundary(&mut self, at: u64, identity: (String, Value)) {
+        if self.previous.as_ref().is_some_and(|last| *last != identity) {
+            self.window = first::Window::new(at);
+        }
+        self.previous = Some(identity)
+    }
+
+    fn poll(&mut self, t: u64, input: &[String; 6]) -> Option<(Option<u32>, u64)> {
+        // A sampled non-DTS boundary already excludes the old stream.
+        // Keep that floor when the next clock appears on another socket.
+        if first::hint(input).is_none() {
+            self.previous = None
+        }
+        let hint = self.window.poll(t, input);
+        let floor = match hint {
+            Some((_, floor)) => floor,
+            None if first::hint(input).is_some() || self.policy == Policy::FirstStream => {
+                return None
+            }
+            None => {
+                // Avoid running diagnostics or reading logs during Dolby.
+                if t < self.next || !matches!(input[2].as_str(), "PCM" | "NO_AUDIO") {
+                    return None;
+                }
+                self.next = t + 1_500_000;
+                t
+            }
+        };
+        Some((hint.map(|h| h.0), floor))
+    }
+    pub(in crate::device) fn sample(&mut self) -> Result<Option<Candidate>> {
+        let t = now();
+        let Ok(input) = Frame::input() else {
+            self.window = first::Window::new(t);
+            self.previous = None;
+            sleep(900);
+            return Ok(None);
+        };
+        let Some((hint, floor)) = self.poll(t, &input) else {
+            return Ok(None);
+        };
+        if owner()? != 0 {
+            return Err("another driver appeared");
+        }
+        let (Ok(front), Ok(services)) = (foreground(), services()) else {
+            self.window = first::Window::new(t);
+            self.previous = None;
+            sleep(400);
+            return Ok(None);
+        };
+        let identity = (front, services);
+        let changed = self.previous.as_ref().is_some_and(|prev| *prev != identity);
+        self.boundary(t, identity);
+        if changed {
+            return Ok(None);
+        }
+        let Ok(c) = identify(self.policy, floor) else {
+            return Ok(None);
+        };
+        match (&c.0, hint) {
+            (Kind::Stream(r), Some(code))
+                if r.proof.sig.code == code
+                    && self.previous.as_ref().is_some_and(|(f, s)| {
+                        *f == r.snapshot.front && *s == r.snapshot.services
+                    }) => {}
+            (Kind::Quiet(_), None) if self.policy == Policy::PowerOn => (),
+            _ => return Ok(None),
+        }
+        Ok(Some(c))
+    }
+}
+
+fn quiet_release(id: u64) -> Result<()> {
+    // Do not change inputs to create a release opportunity. Loss of the
+    // controller cannot make a live or ambiguous unload safe.
+    let mut last = None;
+    let mut since = standby::awake();
+    for _ in 0..60 {
+        check(owner()? == id, "driver replaced at release")?;
+        let sample = read_quiet(id).and_then(|q| Ok((q, counters()?))).ok();
+        if sample.is_none() || last != sample {
+            since = standby::awake();
+        } else if standby::awake().saturating_sub(since) >= 2_100_000
+            && active().is_ok()
+            && Some((read_quiet(id)?, counters()?)) == sample
+        {
+            return Ok(());
+        }
+        last = sample;
+        sleep(125);
+    }
+    Err("busy audio route, leaving permission spent")
+}
+
+impl Backend for Tv {
+    type Candidate = Candidate;
+    fn identify(&self, policy: Policy) -> Result<Candidate> {
+        identify(policy, 0)
+    }
+    fn ticket(c: &Candidate) -> Result<String> {
+        match &c.0 {
+            Kind::Stream(r) => r.proof.ticket(&r.snapshot),
+            Kind::Quiet(q) => Ok(sha(format!("quiet:{}:{:?}", q.route, q.before).as_bytes())),
+        }
+    }
+    fn verify(&self, c: &Candidate) -> Result<()> {
+        preconditions()?;
+        match &c.0 {
+            Kind::Stream(r) => {
+                let p = &r.proof;
+                let s = &r.snapshot;
+                p.advancing(s, 0, || p.context(s, 0))?;
+                p.check_stopped(s)?;
+                p.fresh(s)?;
+                check(
+                    now().saturating_sub(p.rejected) < 14_000_000,
+                    "stale activation",
+                )
+            }
+            Kind::Quiet(q) => check(
+                standalone::startup_ready()? == q.route && read_quiet(0)? == q.before,
+                "startup route changed",
+            ),
+        }
+    }
+    fn audit(&self, c: &Candidate) -> Result<String> {
+        compatible()?;
+        self.verify(c)?;
+        let since = now();
+        insert(false)?;
+        let events = log(since)?;
+        match &c.0 {
+            Kind::Quiet(Waiting {
+                before:
+                    Quiet {
+                        state: Idle::Pcm(slot),
+                        ..
+                    },
+                ..
+            }) => diagnostic_slot(&events, true, *slot),
+            _ => idle::proof(&events),
+        }
+    }
+    fn run(
+        &self,
+        c: &Candidate,
+        original: &str,
+        work: impl FnOnce(u64) -> Result<()>,
+    ) -> Result<()> {
+        with_release(
+            original,
+            |id| {
+                if let Kind::Quiet(q) = &c.0 {
+                    check(
+                        read_quiet(id)? == q.before,
+                        "startup graph moved during load",
+                    )?;
+                }
+                work(id)
+            },
+            quiet_release,
+        )
+    }
+    fn healthy(&self, id: u64) -> Result<()> {
+        check(id != 0 && owner()? == id, "lost launcher ownership")?;
+        let c = counters()?;
+        check(
+            c["mode"] == 7
+                && c["selftest_passed"] == 1
+                && c["gate_opened_by_us"] == 1
+                && c["gate_open"] == 1
+                && c["probe_registered"] == 1
+                && c["input_probes_registered"] == 2
+                && c["hd_probes_registered"] == 2
+                && c["mute_registered"] == 1
+                && c["app_route"] == 0
+                && c["app_overrides"] == 0
+                && c["mix_clears"] == 0
+                && c["format_changes"] == 0
+                && number("/sys/module/aud/parameters/aud_dsp_reset_count")? == 0
+                && owner()? == id,
+            "resident audio health",
+        )
+    }
+    fn can_release(&self, id: u64) -> bool {
+        active().is_ok() && read_quiet(id).is_ok()
+    }
+    fn released(&self) -> Result<()> {
+        check(owner()? == 0 && absent()?, "unconfirmed release")?;
+        idle::health()
+    }
+}
+
+// Only the controller can retry the one rejected decoder. Normal startup
+// and all later format changes leave decoder selection to LG.
+pub(in crate::device) fn resume(candidate: Candidate, id: u64) -> Result<()> {
+    let since = now();
+    Tv.healthy(id)?;
+    if let Kind::Stream(r) = candidate.0 {
+        let p = &r.proof;
+        Attempt {
+            proof: Evidence::Tv(p),
+            sig: p.sig,
+            id,
+            slot: p.slot,
+            base: &r.snapshot,
+            since,
+        }
+        .work()?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

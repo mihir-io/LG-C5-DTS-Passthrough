@@ -23,7 +23,7 @@ pub(super) fn hint(input: &[String; 6]) -> Option<Signal> {
 // The kernel log is finite. Keep only a rolling tail within the current
 // session. Discard a pending candidate on loss of signal or a format change.
 // A failed attempt to prove a candidate performs no writes.
-struct Window {
+pub(super) struct Window {
     since: u64,
     previous: u64,
     last: Option<u32>,
@@ -31,7 +31,7 @@ struct Window {
     next: u64,
 }
 impl Window {
-    fn new(since: u64) -> Self {
+    pub(super) fn new(since: u64) -> Self {
         Self {
             since,
             previous: since,
@@ -40,7 +40,7 @@ impl Window {
             next: 0,
         }
     }
-    fn poll(&mut self, at: u64, input: &[String; 6]) -> Option<(u32, u64)> {
+    pub(super) fn poll(&mut self, at: u64, input: &[String; 6]) -> Option<(u32, u64)> {
         let code = hint(input).map(|s| s.code);
         if code != self.last {
             self.since = self.since.max(self.previous);

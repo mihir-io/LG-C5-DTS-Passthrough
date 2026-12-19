@@ -54,6 +54,24 @@ pub(in crate::device) fn recovery_route(port: usize, base: &Snapshot, id: u64) -
         "no matching active eARC offer",
     )
 }
+// Reuse the actual selected socket, receiver and offer checks for startup.
+// A quiet HDMI input need not have a running transport clock.
+pub(in crate::device) fn startup_ready() -> Result<String> {
+    let v = observe()?;
+    check(
+        v.driver == 0
+            && eligible(&v)
+            && (active(&v).is_some()
+                || v.front == "home"
+                || v.ports.iter().any(|p| {
+                    v.front == p.number.to_string() && Some(p.number) != v.output.sink && !p.present
+                })),
+        "startup HDMI profile pending",
+    )?;
+    Ok(sha(serde_json::to_string(&v)
+        .map_err(|_| "startup view")?
+        .as_bytes()))
+}
 fn summary(v: &View) -> Value {
     json!({"front":v.front,"output":v.output,"model":v.model,"ports":v.ports.iter().map(|p|
         json!([p.number,p.role,&p.digest[..12],p.edit.as_ref().map(|e| &e.original)])).collect::<Vec<_>>()})

@@ -4,7 +4,7 @@ C5 · webOS 25 · 33.31.69 · 19 December 2026
 
 **Before the first trial, require permission for one attempt and consume it before entering the driver.** If the driver hangs, the next fresh startup can skip the experiment without a working network, UI, supervisor or USB drive. This protects against repeating a driver failure. It cannot reboot a frozen kernel, repair damaged storage, or undo a saved model value before LG reads it.
 
-This is a design and an [offline Rust experiment](src/tests/boot_permit.rs). The Rust code is compiled only for tests. No startup service, persistent file, recovery command, new driver or EDID override was installed on the TV.
+This page records the [original test-only prototype](src/tests/boot_permit.rs). The [launcher implementation](LAUNCHER.md) now includes a separate owner, durable permissions and cleanup logic in the release build. The launcher has been validated offline only. No startup service or persistent file was installed on the TV.
 
 ## What the C5 could see in time
 

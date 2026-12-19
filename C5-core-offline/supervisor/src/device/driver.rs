@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 pub(super) mod idle;
 pub(super) mod late;
-const DRIVER: &str = "earc_route-5.4.ko";
-const IMAGE: &str = "3781a20533591f38c6e2565b89db7c4bd36d368e19b2c532d1afe850b2b7c438";
+pub(super) const DRIVER: &str = "earc_route-5.4.ko";
+pub(super) const IMAGE: &str = "3781a20533591f38c6e2565b89db7c4bd36d368e19b2c532d1afe850b2b7c438";
 // Pinned after the eight stock ELF verifications. Require exact files on this
 // single software build instead of assuming a compatible kernel layout.
 const STOCK: [(&str, &str); 8] = [
@@ -116,6 +116,10 @@ fn gather(path: &Path, items: &mut BTreeMap<String, PathBuf>, level: usize) -> R
     Ok(())
 }
 pub(super) fn compatible() -> Result<()> {
+    references()?;
+    checked_image()
+}
+pub(super) fn references() -> Result<()> {
     system()?;
     check(absent()?, "prior driver")?;
     let sig = "/sys/module/module/parameters/sig_enforce";
@@ -148,7 +152,7 @@ pub(super) fn compatible() -> Result<()> {
             "changed stock module",
         )?;
     }
-    checked_image()
+    Ok(())
 }
 fn checked_image() -> Result<()> {
     let own = std::env::current_exe().map_err(|_| "location")?;
@@ -341,8 +345,12 @@ fn audit_rows(events: &[String]) -> Result<Vec<&str>> {
     Ok(rows)
 }
 fn diagnostic(events: &[String], enhanced: bool) -> Result<String> {
+    diagnostic_slot(events, enhanced, 1)
+}
+fn diagnostic_slot(events: &[String], enhanced: bool, slot: usize) -> Result<String> {
+    check(slot < 2, "invalid diagnostic slot")?;
     let rows = audit_rows(events)?;
-    let decoder = one(&rows, "hdmi adec1 codec@")?;
+    let decoder = one(&rows, &format!("hdmi adec{slot} codec@"))?;
     let clock = one(&rows, "clock3 ready=1 enabled=1 ")?;
     let output = one(&rows, "output3 type=3 codec=0 channels=2 rate=48000 ")?;
     check(
@@ -426,6 +434,15 @@ pub(super) fn active(
     })
 }
 fn with_driver(original: &str, work: impl FnOnce(u64) -> Result<()>) -> Result<()> {
+    with_release(original, work, |_| Ok(()))
+}
+// The unattended owner must see a quiet route before attempting removal,
+// including on an error path. The bounded labs arrange release separately.
+fn with_release(
+    original: &str,
+    work: impl FnOnce(u64) -> Result<()>,
+    quiet: impl FnOnce(u64) -> Result<()>,
+) -> Result<()> {
     let start = now();
     let load = insert(true);
     let inserted = load.is_ok();
@@ -477,6 +494,7 @@ fn with_driver(original: &str, work: impl FnOnce(u64) -> Result<()>) -> Result<(
     if !inserted {
         check(owned(&log(start)?), "activation not attributable")?;
     }
+    quiet(id)?;
     remove(id, start, original)?;
     result
 }

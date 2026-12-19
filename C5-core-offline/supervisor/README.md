@@ -1,5 +1,7 @@
 # C5 audio supervisor for ARC, eARC and Optical
 
+The [Rust launcher and independent boot guard](LAUNCHER.md) support power-on and first-stream loading in offline validation. The new automatic activation path is scoped to the measured eARC configuration. No startup job has been installed or tested on the C5.
+
 One Rust executable handles observations, audio decisions, driver control and recovery on the test C5. One [resident C driver](../resident/README.md) handles ARC, eARC and Optical. The crate forbids unsafe Rust in its own sources. That check covers neither dependencies nor the kernel or driver.
 
 The [standalone modes](STANDALONE.md) include read-only observation, an isolated EDID publication experiment and a bounded eARC playback trial. The playback trial lets LG generate the profiles and makes its decisions on the TV with standard input closed. It runs from RAM. Nothing starts at boot.

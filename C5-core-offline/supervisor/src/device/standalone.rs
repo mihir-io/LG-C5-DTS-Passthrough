@@ -12,8 +12,8 @@ pub(super) use exercise::{exercise, release_guard};
 pub(super) use generate::first_replay;
 pub(super) use generate::handoff_replay;
 pub(super) use generate::replay as generate_replay;
-pub(super) use native::recovery_route;
 pub(super) use native::{listen, prepare, rehearsal};
+pub(super) use native::{recovery_route, startup_ready};
 pub(super) use policy::replay;
 use receiver::Receiver;
 
