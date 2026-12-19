@@ -350,6 +350,15 @@ enum RouteState {
     Accepted,
 }
 
+// The observation window starts from structured state. Only the final
+// read-only proof requires the matching LG format setter and callback.
+fn output_ready(state: RouteState, started: &str, mute: &str, output: &str, earc: &str) -> bool {
+    state == RouteState::Accepted
+        && started == "1"
+        && mute == "0"
+        && output == "Pass-Through"
+        && earc == "On"
+}
 fn route_state(c: &crate::Stats, stable_fallback: bool) -> Result<RouteState> {
     check(
         c["gate_open"] == 1
@@ -539,19 +548,14 @@ impl Attempt<'_> {
         let start = now();
         while now().saturating_sub(start) < 3_000_000 {
             let f = self.frame()?;
-            if route_state(&counters()?, false)? == RouteState::Accepted
-                && f.decoders[self.slot][1..3] == ["1", "0"]
-                && f.outputs.2[3] == "Pass-Through"
-                && crate::output::verify(
-                    &log(self.since)?,
-                    self.since,
-                    now(),
-                    self.sig.name,
-                    self.slot,
-                    true,
-                )
-                .is_ok()
-            {
+            let slot = &f.decoders[self.slot];
+            if output_ready(
+                route_state(&counters()?, false)?,
+                &slot[1],
+                &slot[2],
+                &f.outputs.2[3],
+                &f.outputs.3[0],
+            ) {
                 return Ok(());
             }
             sleep(45);
@@ -786,6 +790,22 @@ pub(in crate::device) fn trial() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn wait_for_confirmed_unmuted_passthrough_without_polling_the_log() {
+        use RouteState::*;
+        assert!(output_ready(Accepted, "1", "0", "Pass-Through", "On"));
+        for state in [Waiting, Fallback, Routing] {
+            assert!(!output_ready(state, "1", "0", "Pass-Through", "On"));
+        }
+        for (a, b, c, d) in [
+            ("0", "0", "Pass-Through", "On"),
+            ("1", "1", "Pass-Through", "On"),
+            ("1", "0", "PCM", "On"),
+            ("1", "0", "Pass-Through", "Off"),
+        ] {
+            assert!(!output_ready(Accepted, a, b, c, d));
+        }
+    }
     #[test]
     fn route_requires_evidence_and_never_refreshes_a_partial_acceptance() {
         let mut c = crate::Stats::from([

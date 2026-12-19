@@ -12,7 +12,7 @@ struct Pair {
     module: Vec<u8>,
 }
 
-fn private_file(path: &Path, uid: u32, limit: u64, exec: bool) -> Result<Vec<u8>> {
+pub(super) fn private_file(path: &Path, uid: u32, limit: u64, exec: bool) -> Result<Vec<u8>> {
     let m = disk(path.symlink_metadata())?;
     check(
         m.is_file()

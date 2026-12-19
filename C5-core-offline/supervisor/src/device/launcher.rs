@@ -9,9 +9,12 @@ use state::{Locked, Request, Store};
 use std::os::unix::fs::MetadataExt;
 use std::sync::mpsc::Receiver;
 
+pub(super) mod app;
 #[cfg(feature = "boot-lab")]
 pub(in crate::device) mod boot_lab;
 mod package;
+mod trace;
+use trace::Event as Milestone;
 mod state;
 #[cfg(feature = "boot-lab")]
 mod trial;
@@ -71,6 +74,13 @@ fn disk<T>(r: std::io::Result<T>) -> Result<T> {
     r.map_err(|_| "launcher lock or state check failed")
 }
 
+// Avoid extending an advisory lock through a concurrent fork before exec.
+struct Exclusive(std::fs::File);
+impl Drop for Exclusive {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
 // An installation supplies a private, durable working directory. The
 // launcher stages the pinned pair in RAM only for an authorized start.
 // No fallback to /tmp for permits and no automatic creation of a location.
@@ -81,12 +91,11 @@ fn store() -> Result<Store> {
             && rustix::process::geteuid().is_root(),
         "launcher directory",
     )?;
-    let build = format!(
-        "33.31.69:{}:{}",
-        driver::IMAGE,
-        sha(&raw("/proc/self/exe", 4_000_000)?)
-    );
-    let d = disk(Store::open(&path, build, 0))?;
+    store_for(&path, &raw("/proc/self/exe", 4_000_000)?)
+}
+fn store_for(path: &std::path::Path, bytes: &[u8]) -> Result<Store> {
+    let build = format!("33.31.69:{}:{}", driver::IMAGE, sha(bytes));
+    let d = disk(Store::open(path, build, 0))?;
     disk(d.durable())?;
     Ok(d)
 }
@@ -122,12 +131,18 @@ fn model_ok(enabled: bool) -> Result<()> {
     )
 }
 fn restore_model() -> std::io::Result<()> {
+    if !cfg!(feature = "boot-lab")
+        && std::path::Path::new("/var/lib/webosbrew/c5-launcher/installation.json").try_exists()?
+    {
+        return app::restore_installed();
+    }
     // No configuration rollback until the original software, absent
     // module and owned model are proven. Never restore a database image.
     system()
         .and_then(|_| check(owner()? == 0 && absent()?, "driver not retired"))
         .and_then(|_| profile::to_model(false))
         .and_then(|_| model_ok(false))
+        .map(|_| trace::record(Milestone::ModelRestored))
         .map_err(std::io::Error::other)
 }
 fn restore(locked: &Locked) -> Result<()> {
@@ -223,11 +238,13 @@ fn owner_loop<B: Backend>(locked: Locked, b: &B, pipe: &mut impl Wire) -> Result
         };
         b.verify(&candidate)?;
         let lease = disk(locked.claim(c, |_| Ok(())))?;
+        trace::record(Milestone::Claimed);
         #[cfg(feature = "boot-lab")]
         eprintln!("claim {}", now());
         let authorized = || check(disk(lease.request())? == Request::Run, "startup cancelled");
         authorized()?;
         let evidence = b.audit(&candidate)?;
+        trace::record(Milestone::AuditComplete);
         authorized()?;
         // The diagnostic is over. Both processes can now independently
         // re-read the live path. Neither can load on this message. The owner
@@ -265,11 +282,13 @@ fn owner_loop<B: Backend>(locked: Locked, b: &B, pipe: &mut impl Wire) -> Result
             Ok(())
         })?;
         b.released()?;
+        trace::record(Milestone::Retired);
         if parked && disk(lease.request())? == Request::Run {
             pipe.send("standby-released")?;
             check(pipe.read(6)? == "ack-standby", "standby acknowledgement")?;
             if disk(lease.request())? == Request::Run {
                 disk(lease.standby_exit())?;
+                trace::record(Milestone::Standby);
                 #[cfg(feature = "boot-lab")]
                 eprintln!("standby renewed {}", now());
                 return pipe.send("parked");
@@ -348,6 +367,7 @@ fn supervise() -> Result<()> {
             }
             #[cfg(feature = "boot-lab")]
             eprintln!("wake ready {} {}", now(), config.policy.name());
+            trace::record(Milestone::Awake);
         }
         let checkpoint = wake.map(|(_, state)| state).unwrap_or_default();
         let Some(parked) = session(locked, config, checkpoint)? else {
@@ -376,6 +396,7 @@ fn session(locked: Locked, config: Config, wake: startup::Wake) -> Result<Option
         return finished(g);
     }
     check(Policy::parse(&mode)? == config.policy, "policy changed")?;
+    trace::record(Milestone::Listening);
     let mut next = 0;
     loop {
         if now() >= next {
@@ -416,9 +437,11 @@ fn session(locked: Locked, config: Config, wake: startup::Wake) -> Result<Option
             .and_then(|s| s.parse::<u64>().ok())
             .filter(|n| *n != 0)
             .ok_or("no resident identity")?;
+        trace::record(Milestone::Loaded);
         #[cfg(feature = "boot-lab")]
         eprintln!("active {} {id}", now());
         startup::resume(&tv, &candidate, id)?;
+        trace::record(Milestone::Verified);
         let resident = now();
         #[cfg(feature = "boot-lab")]
         candidate.describe("resident");

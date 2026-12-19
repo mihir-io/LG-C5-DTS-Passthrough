@@ -12,7 +12,7 @@ pub(super) const DRIVER: &str = "earc_route-5.4.ko";
 pub(super) const IMAGE: &str = "3781a20533591f38c6e2565b89db7c4bd36d368e19b2c532d1afe850b2b7c438";
 // Pinned after the eight stock ELF verifications. Require exact files on this
 // single software build instead of assuming a compatible kernel layout.
-const STOCK: [(&str, &str); 8] = [
+pub(super) const STOCK: [(&str, &str); 8] = [
     (
         "8733bu.ko",
         "63b92ad4f3dbb04e4e3764e21414992946f8db066e101fe80a1fe01c806f4e59",
@@ -129,19 +129,7 @@ pub(super) fn references() -> Result<()> {
     {
         check(text(sig)?.trim() == "N", "signature policy")?;
     }
-    let mut dirs = Vec::new();
-    let mut files = BTreeMap::new();
-    for root in [
-        "/lib/modules/5.4.268-329.ptl4tv.5",
-        "/usr/lib/modules/5.4.268-329.ptl4tv.5",
-    ] {
-        if let Ok(d) = Path::new(root).canonicalize() {
-            if !dirs.contains(&d) {
-                gather(&d, &mut files, 0)?;
-                dirs.push(d)
-            }
-        }
-    }
+    let files = stock_files("5.4.268-329.ptl4tv.5")?;
     for (name, digest) in STOCK {
         let file = files
             .get(name)
@@ -153,6 +141,27 @@ pub(super) fn references() -> Result<()> {
         )?;
     }
     Ok(())
+}
+pub(super) fn stock_files(release: &str) -> Result<BTreeMap<String, PathBuf>> {
+    check(
+        release.len() <= 96
+            && release.starts_with(|c: char| c.is_ascii_digit())
+            && release
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b".-_+".contains(&c)),
+        "kernel release",
+    )?;
+    let mut dirs = Vec::new();
+    let mut files = BTreeMap::new();
+    for base in ["/lib/modules", "/usr/lib/modules"] {
+        if let Ok(d) = Path::new(base).join(release).canonicalize() {
+            if !dirs.contains(&d) {
+                gather(&d, &mut files, 0)?;
+                dirs.push(d)
+            }
+        }
+    }
+    Ok(files)
 }
 fn checked_image() -> Result<()> {
     let own = std::env::current_exe().map_err(|_| "location")?;

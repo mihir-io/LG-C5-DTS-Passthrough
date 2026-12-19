@@ -318,6 +318,9 @@ fn run(live: bool) -> io::Result<()> {
     }
 }
 fn main() -> io::Result<()> {
+    if std::env::args_os().len() == 1 {
+        return device::boot().map_err(io::Error::other);
+    }
     match std::env::args().nth(1).as_deref() {
         Some("--live") => run(true),
         Some("--replay") => run(false),

@@ -1,0 +1,117 @@
+# Managing DTS passthrough on a C5
+
+**Offline development build.** The [Rust backend](src/device/launcher/app.rs) implements setup, both loading policies, diagnosis and removal. The TV interface, its restricted local service bridge and the installable webOS package are still to come. Earlier [hardware trials](LAUNCHER.md) used temporary jobs. They do not qualify this installer for unattended use.
+
+## The uninstall guarantee to test on hardware
+
+**Installation saves the TV's original `tv.model.edidType` before enabling DTS.** Uninstall asks LG to restore that exact value even if someone changed the field again, or if the user previously disabled DTS. If both stored and effective values already match the receipt, it skips the write. Version 1 admits only a verified `TrueHD` starting configuration. A missing or invalid receipt never grants permission to guess a value.
+
+The [rollback implementation](src/device/launcher/app/model.rs) checks that the qualified system is running and the module and its owner have gone away. It reads the effective field from LG's configuration service and the saved field from the factory database. Known snapshots have pinned hashes. If unrelated fields changed, the fallback requires a single recognized string field in the parsed document. It uses `setConfigs` for this one key and checks both readings again. It never replaces a database, rolls back somebody's sound preferences or accepts an arbitrary key from the app.
+
+A failed check leaves recovery information in place. The user can retry after the problem clears. An unreadable database, firmware change, lost receipt or unrecognized files may require investigation. Neither losing a file nor pressing Uninstall twice authorizes a forced unload.
+
+### If the webOS app was removed first
+
+[Homebrew Channel v0.8.0 delegates package removal to webOS](https://github.com/webosbrew/webos-homebrew-channel/blob/v0.8.0/services/service.ts#L252-L272). That call provides no verified cleanup of our files outside its package. A running supervisor and saved DTS setting may remain. The design therefore supports this order of operations.
+
+1. Reinstall the matching app through Homebrew Channel. The app must query **Status** before checking eligibility for a fresh install.
+2. On detecting the existing installation, offer **Restore TV and uninstall** immediately. Do not offer to overwrite the installation record, re-enable the driver or capture the current setting as a new baseline.
+3. Stop playback if requested. When the owner is busy, show **Waiting for audio to stop** and retry the same removal operation. A stop request alone does not prove removal.
+4. Show completion only after the setting is verified and owned files are removed. Remove the app package through Homebrew Channel last. A connected HDMI source may retain the old audio offer until it rereads EDID.
+
+A compatible replacement can examine the installed program as data and match its receipt even when the UI package changed. This assumes the same supported receipt schema, module fingerprint and configuration profile. Loading a different release requires a completed restore first. There is no background package monitor.
+
+```mermaid
+flowchart TD
+    A[Open or reinstall app] --> B{Existing receipt?}
+    B -->|No, clean| C[Check compatibility]
+    B -->|Invalid or unexpected files| D[Show recovery details and offer support report]
+    B -->|Valid| E[Show status and Restore TV and uninstall]
+    C -->|Approved| F[Install disabled and record original]
+    F --> G[Explicitly enable a loading mode]
+    G --> E
+    E --> H[Block new loads and request quiet release]
+    H -->|Busy| I[Wait and retry removal]
+    I --> H
+    H -->|Released| J[Restore the saved field and read both copies]
+    J -->|Unconfirmed| K[Keep receipt and show retry]
+    K --> E
+    J -->|Verified| L[Retire startup entry and remove verified files]
+    L -->|Unexpected contents| D
+    L -->|Complete| M[Remove the app package last]
+```
+
+## What the installer owns
+
+The [layout code](src/device/launcher/app/files.rs) uses fixed paths under `/var/lib/webosbrew`. It checks ownership, permissions, file types and contents. The installer creates its own private directories and files without overwriting an existing deployment. It publishes the startup entry last. Neither the Homebrew base directory nor its shared `init.d` directory belongs to us.
+
+| Resource | Purpose and removal rule |
+| --- | --- |
+| `c5-launcher/installation.json` | Private versioned receipt, mode 0600. Records the original field, expected enabled profile, reference hashes, named files, modes, directories, state files and temporary diagnostics. Kept across disable. Removed after verified restoration and cleanup. |
+| `c5-launcher/bin/c5-supervisor` | Installed Rust controller, mode 0700. Must match the receipt. |
+| `c5-launcher/bin/earc_route-5.4.ko` | Pinned C module, mode 0600. Stored until uninstall. Loading it needs separate authorization. |
+| `init.d/41-c5-dts` | Executable copy of the same controller, mode 0700. No generated shell script or additional system service. Retired before deleting the pair. |
+| `pending`, `armed`, `spent`, `stop`, `disabled` in `c5-launcher` | Mutable activation state, including the selected mode and requests to stop or disable. Separate from the installation receipt. |
+| `.c5-dts-staging` and the temporary `startup` entry | Private staging during publication or removal. Valid intermediate layouts can be resumed. Unknown or incomplete content stops cleanup. |
+| Temporary owner files and `/tmp/c5-dts-debug/trace` | A private RAM stage belongs to the active owner. The trace exists only on request and is explicitly cleared at uninstall. |
+
+The manifest is evidence of what the installer created. Cleanup reconstructs the allowed layout from compiled constants, verifies the receipt and checks files before unlinking them. A path inserted in a modified receipt cannot choose a deletion target. This detects accidental modifications and ambiguous ownership. There is no protection against a privileged actor replacing the program itself.
+
+[Homebrew's startup script](https://github.com/webosbrew/webos-homebrew-channel/blob/v0.8.0/services/startup.sh#L127-L132) runs the hook directory during normal startup. The entry checks its location, Homebrew marker, installed pair and activation record. It starts the controller in the background with the standard streams disconnected. The controller and an independent owner apply the [event-based startup policy](LAUNCHER.md#proving-the-request-is-still-current). A clean release can renew a recurring permission. An interrupted claim cannot renew itself. Homebrew can skip hooks during failsafe startup, so a skipped hook cannot be counted on to restore a saved value.
+
+## Local service contract
+
+The future service must authorize callers and map controls to a fixed set of operations. Never pass through arbitrary arguments. Each command below follows `c5-supervisor --c5-app`. The service must handle errors, parse the JSON result and recheck state after asynchronous actions. The internal worker command and engineering commands are private.
+
+| Action | Operation | Explanation for the viewer |
+| --- | --- | --- |
+| Status | `status` | Show whether a previous installation exists, its loading mode, the observed input family when available and whether the driver is present. A loaded driver alone cannot confirm receiver playback. |
+| Review changes | `receipt` | Show the original HDMI setting, managed files, activation state and whether the files still match. |
+| Check compatibility | `check` | Check eligibility for a fresh installation. Missing observations prevent approval. Deployment also checks the storage layout and release files. |
+| Install | `install` | Save the original setting and install the controller and driver in a disabled state. An existing installation returns its status without updating it. |
+| Load at power-on | `enable power-on` | Save the DTS profile and load when the audio path is ready. This can shorten silence at the beginning of a movie. |
+| Load on first DTS stream | `enable first-stream` | Save the same profile and listen for the first eligible DTS stream. Sound can take a few seconds to start. The driver then stays available for subsequent tracks. |
+| Disable | `disable` | Stop new activations, release safely and restore the original setting. Keep the software installed. Complete this step before changing modes. |
+| Restore TV and uninstall | `uninstall` | Verify the original setting and remove the startup entry and managed files. The webOS app can then be removed separately. |
+| Create support report | `support` | Preview compatibility information locally. Nothing is uploaded. |
+| Temporary verbose logging | `verbose on`, `verbose show`, `verbose off` | Record a small sequence of startup and shutdown events in RAM, view it, or stop and erase it. |
+
+The installer requires a trusted, private staged pair. Only the verified installed executable can enable a mode. A successful enable request means startup was requested. Query status again to distinguish waiting, starting and loaded. Both disable and uninstall can return `complete: false` and `retryAfterQuiet: true`. Retain the user's intent and repeat the request until completion or a visible error. `recovery_required`, `restore_pending` and `check_required` must never become a green success indicator.
+
+### First app screen
+
+Design for the TV remote first. Use a high-contrast LG-style settings page with a clearly focused row, readable state at the top, a short explanation next to each choice and one primary action. Keep **Restore TV and uninstall** available from an existing installation even when fresh setup would fail. Show the exact original value on the confirmation screen. Restore focus after closing a dialog. Explain unavailable options in place. On an unsupported TV, offer a preview of the support report and a way to leave without changing anything. This is the interaction specification for the upcoming interface.
+
+## Compatibility and support reports
+
+The [device check](src/device/launcher/app/support.rs) requests the model, firmware and SDK versions using LG's [TV Device Information API](https://webostv.developer.lge.com/develop/references/tv-device-information). The initial profile expects `OLED77C5PUA` or its measured full identifier and firmware `33.31.69`. A model label alone cannot authorize setup. The code also checks the exact kernel release `5.4.268-329.ptl4tv.5`, kernel build ID, audio timeout, temporary storage, module policy when available, [eight reference module hashes](src/device/driver.rs), configuration preimages and absence of the custom driver. Load-time checks still apply. The automatic path currently qualifies the measured eARC setup. Separate ARC and Optical playback trials do not establish automatic activation on those routes.
+
+The optional `c5-support-v1` report is generated on demand, including when installation is unavailable. It returns JSON to its caller. It writes no export file and uploads nothing. The future UI should show the report and ask before saving or sharing.
+
+| Included | Omitted |
+| --- | --- |
+| Recognized model family, numeric version fields, platform comparisons and build fingerprints | Serial numbers, regional suffix, network identifiers, raw API replies and arbitrary device text |
+| Kernel metadata digests, availability of audio interfaces, presence and fingerprints of eight reference modules and six HDMI/audio libraries | Kernel, library and module contents, symbol lists, addresses, paths, firmware extracts and configuration files |
+| Sizes, ELF class and machine number where available, event mode, supervisor version and checksum | EDID bytes, media, playback history, receipt contents and raw logs |
+
+Missing fields are reported as absent or unknown. Fingerprints can identify an already analyzed build and narrow down which components changed. They cannot establish the behavior of unknown code. A later release must qualify a new target separately, checking its audio interfaces, driver compatibility and restoration behavior before offering activation. Further evidence may be necessary.
+
+### Logging and storage
+
+The [diagnostic recorder](src/device/launcher/trace.rs) is off by default. The optional trace records only elapsed time and a fixed list of lifecycle events. It stops adding entries after **15 minutes** or at **16 KiB** and stays available in a private RAM file until cleared, removed or lost on reboot. A trace write failure cannot authorize loading or prevent driver release. Existing OS and kernel diagnostics are separate. These limits are project choices. LG's [app debugging guide](https://webostv.developer.lge.com/develop/getting-started/app-debugging) describes development tools for web apps and JavaScript services.
+
+Setup, activation, permission transitions and verified restoration require durable writes. Idle polling does not append a flash log. The supervisor uses live decoder state and driver counters while waiting for output, then verifies the matching LG callback. It still uses kernel history to distinguish a current rejection from an older stream and to verify parts of recovery.
+
+## Validation of this backend
+
+| Offline check | Result |
+| --- | --- |
+| Default Linux build and emulated ARMv7 | 184 and 182 supervisor tests respectively, plus seven example tests on each. Two process tests are native only. |
+| Comparison build and lab build | 183 and 184 native supervisor tests, plus seven and nine example tests respectively. Formatting and Clippy with warnings denied passed. |
+| Private recorded playback and faults | Native and emulated ARMv7 reproduced the earlier decisions across 19 recordings and 2,249 responses. Both stopped on the offending observation in all 34 fault cases. These recordings exercise the audio decision engine. |
+| Filesystem and recovery | Both loading modes used disposable directories, a test activation lease and a simulated configuration service. Package removal, compatible reinstall, a busy owner, failed restoration, another change to the key and successful retry were exercised. Modified files, permissions, receipts, redirections and unknown contents blocked unsafe deletion. |
+| Unsupported host | Both release binaries refused setup, direct startup and extra removal arguments. Both produced a bounded support report without device or network identifiers in the inspected fields. |
+
+The ARMv7 supervisor was 1,580,900 bytes with SHA-256 `7909b9a57646e4b1ac4273cbcf2b44ddd38eb5c967f04c50d7d8babbbf3ede90`. The C driver was unchanged. Only source and documentation are distributed here.
+
+**Before deployment** verify the actual reported identity, Homebrew launch context and filesystem permissions on the target. Test one complete disabled install and removal before enabling audio. Then check both loading modes, clean standby and cold boot, package removal and reinstall, verified one-key rollback, and each HDMI input's cached capabilities. No persistent setup or Homebrew uninstall was exercised on a TV for this release.

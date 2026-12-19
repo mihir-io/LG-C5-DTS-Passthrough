@@ -37,7 +37,7 @@ pub(super) fn system() -> Result<()> {
             && number("/sys/module/aud/parameters/audio_imc_sync_timeout")? == 5,
         "wrong C5 software",
     )?;
-    let build = decode("516afa55cb3c61ad6c075d288439df6573ad267e")?;
+    let build = decode(KERNEL_ID)?;
     check(
         raw("/sys/kernel/notes", 131072)?
             .windows(build.len())
@@ -60,6 +60,7 @@ pub(super) fn system() -> Result<()> {
         "unexpected temp storage",
     )
 }
+pub(super) const KERNEL_ID: &str = "516afa55cb3c61ad6c075d288439df6573ad267e";
 pub(super) fn decode(s: &str) -> Result<Vec<u8>> {
     check(s.is_ascii() && s.len().is_multiple_of(2), "hex length")?;
     (0..s.len())
@@ -89,6 +90,7 @@ pub(super) fn report(j: &Value) -> Result<()> {
 }
 pub(super) fn luna(op: &str, params: Value) -> Result<Value> {
     let endpoint = match op {
+        "identity" => "service.tv.systemproperty/getSystemInfo",
         "power" => "service.tvpower/power/getPowerState",
         "state" => "service.arccontroller/getARCState",
         "info" => "service.arccontroller/getARCEDIDInfo",

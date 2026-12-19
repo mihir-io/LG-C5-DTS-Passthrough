@@ -362,8 +362,12 @@ fn recovery_check() -> Result<()> {
     check(s == Snapshot::read()?, "guard changed stock")?;
     report(&json!({"guard":true,"stock":true}))
 }
+pub(super) fn boot() -> Result<()> {
+    launcher::app::boot()
+}
 pub(super) fn run(mode: &str) -> Result<()> {
     match mode {
+        "--c5-app" => launcher::app::dispatch(),
         mode if mode.starts_with("--c5-launch") => launcher::dispatch(mode),
         "--c5-edid-replay" => edid::replay(),
         "--c5-generate-replay" => standalone::generate_replay(),

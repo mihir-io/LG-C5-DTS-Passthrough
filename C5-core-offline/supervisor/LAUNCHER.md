@@ -4,7 +4,7 @@
 
 ## Event-based startup under evaluation
 
-Cargo feature `event-startup` selects the request and route checks described here. Both formats passed [on the C5](#event-based-trials-on-the-c5) in both loading modes. The default remains the [earlier timing policy](https://github.com/mihir-io/LG-C5-DTS-Passthrough/commit/e46335702d97efc12b36b93b9042cd5e42333c82). The feature is separate from `boot-lab`. It does not add an installer or arm the launcher.
+Cargo now enables `event-startup` by default. Both formats passed [earlier short trials on the C5](#event-based-trials-on-the-c5) in both loading modes. Use `--no-default-features` for offline comparison with the [earlier timing policy](https://github.com/mihir-io/LG-C5-DTS-Passthrough/commit/e46335702d97efc12b36b93b9042cd5e42333c82). The [management backend](MANAGEMENT.md) rejects installation from the comparison or `boot-lab` build. Compiling the release never arms it.
 
 ### Proving the request is still current
 
@@ -20,12 +20,12 @@ The event path compares service activation and kernel event timestamps only on t
 
 ### What still uses a timer
 
-| Decision | Hardware-tested default | Event-based candidate |
+| Decision | Earlier timing policy | Event-based default |
 | --- | --- | --- |
 | Identify a rejected request | Pair the errors within 150 ms, require initial observation before 14 s of age | Require the ordered HDMI, codec and slot events from the same live service |
 | Load and retry | Startup verification bounded by 18 s, individual writes require the original request within 22 s | Revalidate the same request and current signal. No age cutoff on that request |
 | Decide on route refresh | Check stable fallback or wait up to 1.25 s before examining the route | Confirm the same muted fallback with progressing HDMI packets. A partial routing event forbids refresh |
-| Verify output | Wait 950 ms before the observation series | Require an active unmuted decoder, passthrough and the matching eARC callback before observing stability |
+| Verify output | Wait 950 ms before the observation series | Require active unmuted decoding, accepted routing and eARC passthrough before observing stability. Verify the corresponding LG callback at the end |
 | Communication, stalls and removal | Bounded command and process waits, packet sampling, callback correlation and quiet retirement | Same protections. A 3 s route or output timeout stops the operation. Expiry cannot trigger a write |
 
 The mixer still requires a current snapshot less than 350 ms old and a retry within 11 seconds of **beginning the recovery operation**. Neither limits how late a source can start playing. The 25 s heartbeat detects an unresponsive peer. The 2.1 s quiet interval protects driver removal. The 140 s automatic stop applies only to the one-use test harness.
@@ -142,7 +142,7 @@ The first unattended activation path targets the **measured eARC configuration**
 
 ## Activation and shutdown
 
-1. A future installer supplies an owner-only `c5-launcher` working directory on verified persistent storage and a private `bin` directory. The installed pair is `c5-supervisor` and the exact measured `earc_route-5.4.ko`. [Package verification](src/device/launcher/package.rs) checks ownership, modes, link count, lengths, image bytes and the running executable. The controller verifies the TV and makes a private RAM copy. The preexisting driver loader still requires the RAM location.
+1. The [installer](src/device/launcher/app/files.rs) supplies an owner-only `c5-launcher` working directory on verified persistent storage and a private `bin` directory. The installed pair is `c5-supervisor` and the exact measured `earc_route-5.4.ko`. [Package verification](src/device/launcher/package.rs) checks ownership, modes, link count, lengths, image bytes and the running executable. The controller verifies the TV and makes a private RAM copy. The existing driver loader still requires the RAM location.
 2. Explicit setup records the intended mode, lifecycle, firmware, driver digest and supervisor digest before requesting the single `tv.model.edidType` change. Successful readback of `TrueHD+dts` allows the transition from `pending` to `armed`. The model operation uses the original exact two-file checks. An unrelated or preexisting override cannot be adopted. There is no routine rewrite of that field at boot.
 3. The [listener](src/device/driver/late/local/startup.rs) distinguishes a new signal from ordinary audio. A current HDMI clock alone is insufficient. The two processes independently reconstruct the live source and the same failed decoder request. A format change, later LG operation or different service invalidates old evidence. A quiet power-on start requires matching observations of the audio graph, receiver and profile.
 4. The [independent owner](src/device/launcher.rs) claims the permission **before even the diagnostic load**. It performs the audit, requires a fresh controller confirmation and checks the candidate again. A changed session after claim cannot cause an automatic second attempt. The controller retries only the previously rejected decoder, using the same TV-local packet, mute and routing checks as the RAM trial.
@@ -155,11 +155,11 @@ The [state code](src/device/launcher/state.rs) uses owner-only regular files, di
 
 | Durable state | Meaning on the next invocation |
 | --- | --- |
-| No receipt | No permission and no authority to edit LG configuration. |
+| No activation record | No automatic load or automatic configuration change. An explicit uninstall still checks the saved original in the separate [installation receipt](MANAGEMENT.md). |
 | `pending` | Preparation was interrupted. Block the load and check whether the owned model needs restoring. |
 | `armed` | A compatible owner may attempt one claim. An unfinished claim before synchronization has not reached the driver. |
 | `spent` | Never a load permission. After an interrupted attempt, allow only verified model recovery with no active module. |
-| Disable request | Veto activation and renewal. After safe release, verify the original setting before retiring the receipt. |
+| Disable request | Veto activation and renewal. After safe release, verify the original setting before clearing activation state. The installation receipt survives disable. |
 | Invalid, stale or conflicting records | Refuse activation and avoid guessing ownership of configuration. Preserve evidence for review. |
 
 With `once`, even success consumes the permission. With `recurring`, renewal requires verified clean removal after an intentional Stop or the [acknowledged standby handoff](#automatic-shutdown-and-wake). An unclean exit, timeout, unexplained loss of ownership or a disable request cannot renew it. A stop before the first attempt leaves the unspent permission intact. Regular polling and codec changes perform no state writes. Consuming and renewing a permission changes filesystem metadata.
@@ -178,7 +178,7 @@ If the first observation is already too late, the launcher leaves the stream alo
 
 ## Control interface
 
-These are development entry points. The recurring trials used the normal control operations and a bounded lab wrapper around the supervisor.
+The app uses the [management operations](MANAGEMENT.md#local-service-contract). The lower-level entries below are for engineering use. The recurring trials used the normal control operations and a bounded lab wrapper around the supervisor.
 
 | Argument | Purpose |
 | --- | --- |

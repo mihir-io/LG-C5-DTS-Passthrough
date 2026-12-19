@@ -1,0 +1,396 @@
+//! The fixed local interface for a future TV UI. Only install consumes
+//! a staged pair. No operation accepts a path, command, address or image.
+use super::*;
+use std::fs::File;
+use std::path::Path;
+use std::process::{Command, Stdio};
+mod files;
+mod model;
+mod support;
+pub(super) fn restore_installed() -> std::io::Result<()> {
+    let l = Layout::system();
+    let read = || -> Result<String> {
+        let image = l.installed_release()?;
+        check(self_bytes()? == image, "controller changed")?;
+        l.original(&image)
+    };
+    model::restore(&read().map_err(std::io::Error::other)?)
+}
+use files::Layout;
+
+const BASE: &str = "/var/lib/webosbrew";
+const JOBS: &str = "/var/lib/webosbrew/init.d";
+const HBC: &str = "/var/luna/preferences/webosbrew_failsafe";
+
+fn ram_ready() -> bool {
+    File::open("/tmp")
+        .ok()
+        .and_then(|d| rustix::fs::fstatfs(d).ok())
+        .is_some_and(|s| s.f_type == 0x01021994)
+}
+fn production() -> Result<()> {
+    check(
+        cfg!(feature = "event-startup") && !cfg!(feature = "boot-lab"),
+        "production event build required",
+    )?;
+    check(
+        rustix::process::geteuid().is_root() && ram_ready(),
+        "local TV service required",
+    )
+}
+fn trusted_disk(l: &Layout) -> Result<Exclusive> {
+    production()?;
+    let lock = l.lock()?;
+    check(
+        disk(rustix::fs::fstatfs(&lock.0).map_err(Into::into))?.f_type == 0xef53,
+        "unqualified storage",
+    )?;
+    Ok(lock)
+}
+fn self_bytes() -> Result<Vec<u8>> {
+    raw("/proc/self/exe", 4_000_000)
+}
+fn spawn(l: &Layout) -> Result<()> {
+    let child = Command::new(l.installed_exe())
+        .args(["--c5-app", "run"])
+        .env_clear()
+        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+        .env("LANG", "C")
+        .current_dir(&l.root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "start supervisor")?;
+    // The short lived entry exits immediately. Homebrew must never wait for
+    // a soundtrack or inherit a pipe held open by the playback controller.
+    drop(child);
+    Ok(())
+}
+// Homebrew calls the fixed executable with no arguments. Never create
+// permission, force a restart, or modify Homebrew's own failsafe marker.
+pub(in crate::device) fn boot() -> Result<()> {
+    let l = Layout::system();
+    check(
+        disk(std::env::current_exe())? == l.job && Path::new(HBC).is_file(),
+        "not the startup entry",
+    )?;
+    let _lock = trusted_disk(&l)?;
+    l.verify(&self_bytes()?)?;
+    disk(std::env::set_current_dir(&l.root))?;
+    let d = store()?;
+    if disk(d.status())?.is_some() {
+        spawn(&l)?;
+    }
+    Ok(())
+}
+fn worker(l: &Layout) -> Result<()> {
+    production()?;
+    check(
+        disk(std::env::current_exe())? == l.installed_exe()
+            && disk(std::env::current_dir())? == l.root,
+        "installed controller only",
+    )?;
+    l.verify(&self_bytes()?)?;
+    // A previous interruption may need a rollback, even if the audio
+    // path is not yet usable. Only new activations need the TV identity.
+    let d = store()?;
+    if matches!(disk(d.status())?, Some(("armed", _))) && disk(d.request())? == Request::Run {
+        support::target()?;
+        system()?;
+        package::verify()?;
+    }
+    let outcome = supervise();
+    if disk(d.request())? == Request::Disable {
+        // The manager may already have completed the transaction.
+        if let Ok(lock) = d.lock() {
+            if disk(lock.request())? == Request::Disable {
+                restore(&lock)?;
+            }
+        }
+    }
+    outcome
+}
+
+fn lifecycle(phase: Option<&str>, veto: Request, busy: bool, driver: bool) -> &'static str {
+    if veto == Request::Disable {
+        return if busy || driver {
+            "disabling"
+        } else {
+            "restore_pending"
+        };
+    }
+    match (phase, busy, driver) {
+        (None, false, false) => "disabled",
+        (Some("spent"), true, true) => "loaded",
+        (Some("spent"), true, false) => "starting_or_releasing",
+        (Some("armed"), true, false) => "waiting",
+        (Some("armed"), false, false) => "armed",
+        (Some("pending" | "spent"), false, false) => "recovery_required",
+        _ => "check_required",
+    }
+}
+fn status(d: Store) -> Result<Value> {
+    let receipt = disk(d.status())?;
+    let request = disk(d.request())?;
+    let busy = match d.lock() {
+        Ok(_) => false,
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => true,
+        _ => return Err("unavailable state"),
+    };
+    let driver = owner()? != 0;
+    let input = Frame::input().ok();
+    let format = input.as_ref().and_then(|f| {
+        if !Frame::has_clock(f) {
+            return None;
+        }
+        match f[2].as_str() {
+            "PCM" => Some("pcm"),
+            "DTS" => Some("dts"),
+            "DTS_HD" => Some("dts_hd"),
+            "AC3" | "EAC3" | "AC4" | "MAT" | "TRUEHD" => Some("dolby"),
+            _ => None,
+        }
+    });
+    Ok(
+        json!({"installed":true,"state":lifecycle(receipt.map(|r|r.0),request,busy,driver),
+        "mode":receipt.map(|(_,c)|c.policy.name()), "driverPresent":driver,
+        "hdmiInput":format, "activation":"event","needsQuiet":request==Request::Disable && busy}),
+    )
+}
+fn enable(l: &Layout, mode: &str) -> Result<Value> {
+    let policy = Policy::parse(mode)?;
+    check(
+        disk(std::env::current_exe())? == l.installed_exe(),
+        "enable from installed release",
+    )?;
+    let d = store()?;
+    let c = Config {
+        policy,
+        cycle: Cycle::Recurring,
+    };
+    check(
+        disk(d.status())?.is_none() && disk(d.request())? == Request::Run,
+        "disable and finish restoration first",
+    )?;
+    support::target()?;
+    if let Err(e) = prepare(c) {
+        // A failed setup may have saved the model key. Reconcile owned
+        // pending state now, retaining the evidence if verification fails.
+        if matches!(disk(d.status())?, Some(("pending", _))) {
+            disk(d.signal(Request::Disable))?;
+            restore(&disk(d.lock())?)?;
+        }
+        return Err(e);
+    }
+    trace::record(Milestone::Enabled);
+    if let Err(e) = spawn(l) {
+        disk(d.signal(Request::Disable))?;
+        restore(&disk(d.lock())?)?;
+        return Err(e);
+    }
+    Ok(json!({"state":"armed","mode":policy.name(),"startup":"requested"}))
+}
+// Keep the lock through final removal. A caller can repeat this operation
+// after an ordinary package reinstall, without activating any audio code.
+fn retire_owned(
+    d: Store,
+    idle: impl FnOnce() -> Result<()>,
+    revert: impl FnOnce() -> std::io::Result<()>,
+    finish: impl FnOnce() -> Result<()>,
+    remove: bool,
+) -> Result<Value> {
+    let owns_activation = disk(d.status())?.is_some();
+    if owns_activation || disk(d.request())? != Request::Run {
+        disk(d.signal(Request::Disable))?;
+        trace::record(Milestone::DisableRequested);
+    }
+    let lock = match d.lock() {
+        Ok(guard) => guard,
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+            return Ok(json!({"state":"disabling","complete":false,"retryAfterQuiet":true}))
+        }
+        Err(_) => return Err("state lock"),
+    };
+    idle()?;
+    let mut original_check = Some(revert);
+    if disk(lock.request())? == Request::Disable {
+        disk(lock.retire(|| {
+            let restore = original_check
+                .take()
+                .ok_or_else(|| std::io::Error::other("missing restoration"))?;
+            restore()
+        }))?;
+    }
+    // Explicit uninstall also verifies the original key after a previous
+    // disable has already cleared the activation record.
+    if remove {
+        if let Some(check_original) = original_check {
+            disk(check_original())?;
+        }
+    }
+    check(
+        disk(lock.request())? == Request::Run && disk(lock.ready())?.is_none(),
+        "still enabled",
+    )?;
+    if remove {
+        finish()?;
+    }
+    Ok(
+        json!({"state":if remove {"removed"} else {"disabled"},"complete":true,
+        "cachedHdmiOfferMayRemain":true}),
+    )
+}
+fn preflight() -> Result<String> {
+    production()?;
+    support::target()?;
+    driver::references()?;
+    model_ok(false)?;
+    let original = model()?;
+    check(original == "TrueHD", "model changed during preflight")?;
+    Ok(original)
+}
+fn manage(args: &[String]) -> Result<Value> {
+    let verb = args
+        .first()
+        .map(String::as_str)
+        .ok_or("missing operation")?;
+    match (verb, args.len()) {
+        ("support", 1) => return Ok(support::export()),
+        ("check", 1) => {
+            let r = preflight();
+            return Ok(
+                json!({"eligible":r.is_ok(),"reason":r.err(),"scope":"device","supportAvailable":true}),
+            );
+        }
+        ("verbose", 2) => {
+            production()?;
+            return trace::command(&args[1]);
+        }
+        ("enable", 2) | ("install" | "status" | "receipt" | "disable" | "uninstall", 1) => (),
+        _ => return Err("unsupported operation or arguments"),
+    }
+    let l = Layout::system();
+    let _installer = trusted_disk(&l)?;
+    if verb == "install" && !l.present()? {
+        let original = preflight()?;
+        let pair = files::source()?;
+        l.install(&pair, &original)?;
+        return Ok(json!({"installed":true,"activationRequested":false}));
+    }
+    let app = self_bytes()?;
+    if !l.present()? {
+        if verb == "uninstall" {
+            check(absent()? && owner()? == 0, "driver still present")?;
+            l.remove(&app)?;
+            trace::command("off")?;
+            return Ok(json!({"state":"removed","complete":true}));
+        }
+        check(verb == "status", "install first")?;
+        let residual = l.residual()?;
+        return Ok(
+            json!({"installed":false,"state":if residual {"check_required"}else{"not_installed"}}),
+        );
+    }
+    // The installed controller can belong to an earlier package revision.
+    // Only inspect it as data. Never launch it from a replacement version.
+    let installed = l.installed_release()?;
+    let original = l.original(&installed)?;
+    let d = store_for(&l.root, &installed)?;
+    match verb {
+        "receipt" => {
+            let state =
+                disk(d.status())?.map(|(phase, c)| json!({"phase":phase,"mode":c.policy.name()}));
+            Ok(
+                json!({"installation":l.manifest(&installed,&original),"activation":state,
+                "filesMatch":l.verify(&installed).is_ok()}),
+            )
+        }
+        "install" | "status" => {
+            let mut value = status(d)?;
+            value["activationRequested"] = json!(false);
+            value["sameRelease"] = json!(app == installed);
+            value["filesMatch"] = json!(l.verify(&installed).is_ok());
+            value["canRequestRestore"] = json!(true);
+            Ok(value)
+        }
+        "enable" => {
+            check(installed == app, "restore previous release first")?;
+            l.verify(&app)?;
+            disk(std::env::set_current_dir(&l.root))?;
+            enable(&l, &args[1])
+        }
+        "disable" | "uninstall" => retire_owned(
+            d,
+            || check(absent()? && owner()? == 0, "driver still present"),
+            || model::restore(&original),
+            || {
+                trace::command("off")?;
+                l.remove(&installed)
+            },
+            verb == "uninstall",
+        ),
+        _ => Err("unsupported operation"),
+    }
+}
+pub(in crate::device) fn dispatch() -> Result<()> {
+    let args: Vec<_> = std::env::args().skip(2).collect();
+    if matches!(args.as_slice(),[v] if v=="run") {
+        let result = worker(&Layout::system());
+        trace::record(if result.is_ok() {
+            Milestone::Stopped
+        } else {
+            Milestone::Refused
+        });
+        return result;
+    }
+    match manage(&args) {
+        Ok(data) => report(&data),
+        Err(reason) => {
+            report(&json!({"ok":false,"reason":reason}))?;
+            Err("management operation declined")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn command_surface_is_closed() {
+        for args in [
+            vec![],
+            vec!["run"],
+            vec!["install", "extra"],
+            vec!["support", "/tmp/name"],
+            vec!["uninstall", "force"],
+            vec!["enable"],
+            vec!["shell"],
+        ] {
+            assert!(manage(&args.into_iter().map(String::from).collect::<Vec<_>>()).is_err());
+        }
+    }
+    #[test]
+    fn ambiguous_or_aborted_is_never_reported_as_safe() {
+        for phase in ["pending", "spent"] {
+            assert_eq!(
+                lifecycle(Some(phase), Request::Run, false, false),
+                "recovery_required"
+            );
+        }
+        assert_eq!(
+            lifecycle(Some("armed"), Request::Run, true, false),
+            "waiting"
+        );
+        assert_eq!(
+            lifecycle(Some("armed"), Request::Run, true, true),
+            "check_required"
+        );
+        assert_eq!(lifecycle(Some("spent"), Request::Run, true, true), "loaded");
+        assert_eq!(
+            lifecycle(Some("spent"), Request::Disable, true, true),
+            "disabling"
+        );
+        assert_eq!(lifecycle(None, Request::Run, false, false), "disabled");
+    }
+}

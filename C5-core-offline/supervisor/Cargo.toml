@@ -5,8 +5,9 @@ edition = "2021"
 publish = false
 
 [features]
+default = ["event-startup"]
 boot-lab = []
-# Opt in for qualification. This changes launcher evidence, not lab timeouts.
+# --no-default-features retains the older policy for offline comparisons.
 event-startup = []
 
 [dependencies]
