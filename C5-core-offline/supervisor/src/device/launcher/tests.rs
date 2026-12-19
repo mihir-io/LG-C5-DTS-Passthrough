@@ -234,6 +234,10 @@ fn aborts_from_any_driver_stage_never_rearm() {
         b.fail = phase;
         let mut ev = Events::new(&s, &["probe DTS", "confirmed", "tick", "stop"]);
         assert!(owner_loop(s.lock(), &b, &mut ev).is_err(), "{phase}");
+        if phase == "audited" || phase == "confirmed" {
+            assert!(ev.output.contains(&"audited".to_string()));
+            assert!(!b.calls.borrow().contains(&"activate"));
+        }
         assert_eq!(s.lock().ready().unwrap().is_some(), phase == "initial");
         assert_eq!(
             s.open().status().unwrap().unwrap().0,

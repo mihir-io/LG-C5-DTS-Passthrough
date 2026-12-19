@@ -55,7 +55,10 @@ impl Link {
 }
 
 pub(super) fn pid(s: &Snapshot) -> Result<u32> {
-    s.services["extinput-integration.service"]
+    service_pid(&s.services)
+}
+pub(super) fn service_pid(services: &Value) -> Result<u32> {
+    services["extinput-integration.service"]
         .as_str()
         .and_then(|v| {
             v.lines()
@@ -73,6 +76,20 @@ fn caller(line: &str) -> Option<(u32, u32)> {
 /// Pair LG's latest unsupported-codec message with its failed Start on the
 /// same task. A subsequent decoder operation from LG invalidates this pair.
 pub(super) fn rejection_time(
+    lines: &str,
+    after: u64,
+    end: u64,
+    service: u32,
+    slot: usize,
+    code: u32,
+) -> Option<u64> {
+    latest_pair(lines, after, end, service, slot, code).filter(|&t| end - t <= 22_000_000)
+}
+
+// Read-only playback verification still needs the exact original pair and
+// uninterrupted log coverage after the last write. Age governs permission
+// to act, not the time spent watching an already running decoder.
+pub(super) fn latest_pair(
     lines: &str,
     after: u64,
     end: u64,
@@ -129,7 +146,7 @@ pub(super) fn rejection_time(
             .then_some((t, task));
         }
     }
-    pair.filter(|&t| covered && end - t <= 22_000_000)
+    pair.filter(|_| covered)
 }
 
 pub(super) fn classify(f: &Frame) -> Option<Signal> {

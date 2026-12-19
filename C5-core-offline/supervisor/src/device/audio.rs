@@ -148,6 +148,9 @@ impl Frame {
             && self.outputs.3[0] == if enhanced { "On" } else { "Off" }
     }
     pub fn pcm(&self, enhanced: bool) -> bool {
+        self.pcm_at(enhanced, 1)
+    }
+    fn pcm_at(&self, enhanced: bool, slot: usize) -> bool {
         self.clocked()
             && self.hdmi[2..4] == ["PCM", "48000"]
             && self.output(enhanced)
@@ -159,13 +162,18 @@ impl Frame {
             }
             && self
                 .decoders
-                .get(1)
+                .get(slot)
                 .is_some_and(|d| d == &["HDMI_PORT3", "1", "0", "PCM", "2", "1"])
             && self
                 .decoders
                 .iter()
                 .enumerate()
-                .all(|(n, d)| n == 1 || d[1] == "0")
+                .all(|(n, d)| n == slot || d[1] == "0")
+    }
+    // Slot allocation can reverse when webOS boots into the other input.
+    // The physical HDMI 1 socket, format and complete stereo path are fixed.
+    pub(super) fn fixture_pcm(&self) -> Option<usize> {
+        (self.decoders.len() == 2).then(|| (0..2).find(|&slot| self.pcm_at(true, slot)))?
     }
     pub fn route(
         &self,
@@ -194,13 +202,19 @@ pub(super) fn counters() -> Result<crate::Stats> {
     Ok(result)
 }
 pub(super) fn stable_pcm(enhanced: bool, id: u64) -> Result<Frame> {
+    stable_binding(id, |f| f.pcm(enhanced).then_some(1))
+}
+pub(super) fn stable_fixture_pcm() -> Result<Frame> {
+    stable_binding(0, Frame::fixture_pcm)
+}
+fn stable_binding(id: u64, select: impl Fn(&Frame) -> Option<usize>) -> Result<Frame> {
     let deadline = now() + 6_000_000;
     let mut last = None;
     loop {
         let f = Frame::read(1)?;
         check(f.owner == id, "PCM driver ownership")?;
-        let sample = if f.pcm(enhanced) {
-            Some(f.underflow()?)
+        let sample = if let Some(slot) = select(&f) {
+            Some((slot, f.underflow()?))
         } else {
             None
         };

@@ -46,6 +46,10 @@ impl Guard {
     pub fn launch_owner(stage: &launcher::Stage) -> Result<Self> {
         Self::spawn(&stage.worker(), "--c5-launch-owner")
     }
+    #[cfg(feature = "boot-lab")]
+    pub fn launch_lab(stage: &launcher::Stage) -> Result<Self> {
+        Self::spawn(&stage.worker(), "--c5-launch-lab-owner")
+    }
     fn spawn(image: &std::path::Path, mode: &str) -> Result<Self> {
         let mut p = Command::new(image)
             .arg(mode)

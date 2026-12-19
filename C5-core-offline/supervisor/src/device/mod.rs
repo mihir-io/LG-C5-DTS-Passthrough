@@ -388,6 +388,8 @@ pub(super) fn run(mode: &str) -> Result<()> {
         "--c5-rejoin-once" => driver::late::local::once(),
         "--c5-rejoin-trial" => driver::late::local::trial(false),
         "--c5-rejoin-secondary" => driver::late::local::trial(true),
+        #[cfg(feature = "boot-lab")]
+        "--c5-boot-gap" | "--c5-boot-gap-extra" => driver::late::local::trial(true),
         "--c5-first-stream" => driver::late::local::first_stream(),
         "--c5-first-guard" => driver::late::local::restore(driver::late::local::Trial::First),
         "--c5-first-driver" => driver::late::local::hold(driver::late::local::Trial::First),

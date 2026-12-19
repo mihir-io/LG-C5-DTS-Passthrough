@@ -1,0 +1,287 @@
+//! One local observation per process, before staging or auditing the driver.
+//! A slow audit cannot make an old event new, restart this clock or carry
+//! evidence into another audio session.
+use super::*;
+
+const ACTIVATION_LIMIT: u64 = 18_000_000;
+const CHECK_BUDGET: u64 = 5_000_000;
+
+pub(super) struct Opening {
+    seen: u64,
+    awake: u64,
+    rejected: u64,
+    services: Value,
+    port: usize,
+    slot: usize,
+    frame: Frame,
+    link: Link,
+}
+
+impl Opening {
+    pub(super) fn capture() -> Result<Self> {
+        system()?;
+        let hint = first::hint(&Frame::input()?).ok_or("no initial DTS")?;
+        let port = foreground()?.parse::<usize>().map_err(|_| "no input")?;
+        driver_index(port)?;
+        let services = services()?;
+        let link = Link::read(port)?;
+        let frame = Frame::read(port)?;
+        let slot = bound(&frame, port, 0, hint, &frame.edid, &frame.input1)
+            .ok_or("unbound initial decoder")?;
+        check(stopped(&frame, slot) && absent()?, "initial decoder busy")?;
+        let log = command("dmesg", &[], 2)?;
+        let seen = now();
+        let rejected = rejection_time(
+            &log,
+            first::lower_bound(0, seen),
+            seen,
+            evidence::service_pid(&services)?,
+            slot,
+            hint.code,
+        )
+        .ok_or("missing initial rejection")?;
+        check(fresh_at(rejected, seen), "late first observation")?;
+        #[cfg(feature = "boot-lab")]
+        eprintln!("initial {}", seen - rejected);
+        Ok(Self {
+            seen,
+            awake: standby::awake(),
+            rejected,
+            services,
+            port,
+            slot,
+            frame,
+            link,
+        })
+    }
+
+    fn matches(&self, s: &Snapshot, p: &Proof, elapsed: u64) -> bool {
+        self.rejected == p.rejected
+            && self.port == p.port
+            && self.slot == p.slot
+            && self.services == s.services
+            && p.binding(&self.frame, s, 0) == Some(self.slot)
+            && self.link.generation == p.link.generation
+            && [
+                p.link.audio.checked_sub(self.link.audio),
+                p.link.video.checked_sub(self.link.video),
+            ]
+            .iter()
+            .all(|n| n.is_some_and(|v| (1..=elapsed / 1000 + 12).contains(&v)))
+    }
+}
+
+fn fresh_at(rejected: u64, at: u64) -> bool {
+    at.checked_sub(rejected).is_some_and(|age| age < FRESH)
+}
+
+pub(super) struct Deadline {
+    end: u64,
+    anchor: Option<(u64, u64)>,
+}
+
+impl Deadline {
+    pub(super) fn valid(&self, at: u64, awake: u64) -> bool {
+        at < self.end
+            && self.anchor.is_none_or(|(seen, running)| {
+                at.checked_sub(seen)
+                    .zip(awake.checked_sub(running))
+                    .is_some_and(|(elapsed, active)| elapsed.abs_diff(active) < 50_000)
+            })
+    }
+}
+
+fn limit(rejected: u64, at: u64, awake: u64, anchor: Option<(u64, u64)>) -> Result<Deadline> {
+    // Reserve the remainder of the existing 22 s log bound for the actual
+    // retry. Neither process can extend the deadline on a later sample.
+    let normal = rejected.saturating_add(FRESH);
+    let end = if let Some((seen, _)) = anchor {
+        check(fresh_at(rejected, seen), "stale startup")?;
+        normal.max(
+            rejected
+                .saturating_add(ACTIVATION_LIMIT)
+                .min(seen.saturating_add(CHECK_BUDGET)),
+        )
+    } else {
+        normal
+    };
+    let deadline = Deadline { end, anchor };
+    check(
+        at >= rejected && deadline.valid(at, awake),
+        "old decoder event",
+    )?;
+    Ok(deadline)
+}
+
+pub(super) fn deadline(
+    open: Option<&Opening>,
+    s: &Snapshot,
+    p: &Proof,
+    at: u64,
+) -> Result<Deadline> {
+    let anchor = match open {
+        Some(a) if a.rejected == p.rejected => {
+            check(
+                a.matches(s, p, at.saturating_sub(a.seen)),
+                "changed initial stream",
+            )?;
+            Some((a.seen, a.awake))
+        }
+        _ => None,
+    };
+    limit(p.rejected, at, standby::awake(), anchor)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn measured_boot_gap_allows_checked_work_but_never_a_late_first_sample() {
+        let rejected = 18_027_837;
+        let seen = 31_060_000;
+        let request = seen + 2_819_290;
+        for t in [seen, seen + 510_000] {
+            let d = limit(rejected, t + 800_000, t + 800_000, Some((t, t))).unwrap();
+            assert!(d.valid(request, request));
+            assert!(d.valid(rejected + 17_999_999, rejected + 17_999_999));
+            assert!(!d.valid(rejected + 18_000_000, rejected + 18_000_000));
+            assert!(!d.valid(request, request - 60_000));
+            assert!(!d.valid(t - 1, t - 1));
+        }
+        assert!(limit(rejected, request, request, None).is_err());
+        assert!(limit(
+            rejected,
+            request,
+            request,
+            Some((rejected + FRESH, rejected + FRESH))
+        )
+        .is_err());
+        assert!(limit(
+            rejected,
+            request,
+            request,
+            Some((rejected - 1, rejected - 1))
+        )
+        .is_err());
+    }
+    #[test]
+    fn no_renewal_or_extra_time_for_regular_tracks() {
+        for seen in [1, 8_000_000, 10_000_000, 13_999_999] {
+            let d = limit(0, seen, seen, Some((seen, seen))).unwrap();
+            let end = (seen + 5_000_000).clamp(FRESH, ACTIVATION_LIMIT);
+            assert!(d.valid(end - 1, end - 1));
+            assert!(!d.valid(end, end));
+        }
+        let ordinary = limit(0, 1, 1, None).unwrap();
+        assert!(ordinary.valid(FRESH - 1, FRESH - 1));
+        assert!(!ordinary.valid(FRESH, FRESH));
+    }
+
+    #[test]
+    fn earlier_sample_must_bind_the_same_link_and_service_for_both_codecs() {
+        for hd in [false, true] {
+            let sig = signal(hd);
+            let s = Snapshot {
+                enhanced: true,
+                front: "3".into(),
+                menu: ORDINARY.map(String::from),
+                display: ["on".into(), "4k".into()],
+                pins: [1, 1],
+                model: profile::TRIAL.into(),
+                db: [DB.into(), profile::CHANGED.into()],
+                ports: [
+                    STOCK1.into(),
+                    "2".into(),
+                    profile::NEW3.into(),
+                    STOCK4.into(),
+                ],
+                services: json!("service-a"),
+                cache: String::new(),
+                controls: Value::Null,
+                receiver: json!({"port":2}),
+                owner: 0,
+                absent: true,
+                taint: 0,
+            };
+            let frame = Frame {
+                begin: 1,
+                end: 2,
+                owner: 0,
+                hdmi: ["1", "1", sig.name, sig.rate, "5184", "468750"].map(String::from),
+                decoders: vec![
+                    ["HDMI_PORT1", "0", "1", "UNKNOWN", "0", "1"].map(String::from),
+                    ["HDMI_PORT3", "0", "1", "PCM", "0", "1"].map(String::from),
+                ],
+                outputs: (
+                    1,
+                    ["0", "0", "0", "1", "PCM", "1", "0", "0"].map(String::from),
+                    ["1", "1", "0", "PCM", "1", "2"].map(String::from),
+                    ["On", "1", "2"].map(String::from),
+                ),
+                arc_on: "0".into(),
+                arc_fields: Value::Null,
+                optic_fields: Value::Null,
+                edid: profile::NEW3.into(),
+                input1: STOCK1.into(),
+            };
+            let link = Link {
+                audio: 300,
+                video: 500,
+                generation: [3, 1, 4, 1],
+            };
+            let a = Opening {
+                seen: 31_060_000,
+                awake: 31_060_000,
+                rejected: 18_027_837,
+                services: s.services.clone(),
+                port: 3,
+                slot: 0,
+                frame,
+                link,
+            };
+            let mut p = Proof {
+                port: 3,
+                slot: 0,
+                sig,
+                link: Link {
+                    audio: 350,
+                    video: 550,
+                    ..link
+                },
+                after: 14_000_000,
+                rejected: a.rejected,
+                n: "5184".into(),
+                cts: 468750,
+            };
+            assert!(a.matches(&s, &p, 1_000_000));
+            let mut other = s.clone();
+            other.services = json!("service-b");
+            assert!(!a.matches(&other, &p, 1_000_000));
+            for field in ["front", "offer", "receiver"] {
+                let mut changed = s.clone();
+                match field {
+                    "front" => changed.front = "1".into(),
+                    "offer" => changed.ports[2] = STOCK3.into(),
+                    _ => changed.receiver = json!({"port":3}),
+                }
+                assert!(!a.matches(&changed, &p, 1_000_000));
+            }
+            for i in 0..4 {
+                p.link.generation[i] += 1;
+                assert!(!a.matches(&s, &p, 1_000_000));
+                p.link.generation[i] -= 1;
+            }
+            p.link.audio = link.audio;
+            assert!(!a.matches(&s, &p, 1_000_000));
+            p.link.audio += 1;
+            p.slot = 1;
+            assert!(!a.matches(&s, &p, 1_000_000));
+            p.slot = 0;
+            p.sig = signal(!hd);
+            assert!(!a.matches(&s, &p, 1_000_000));
+            p.sig = sig;
+            p.rejected += 1;
+            assert!(!a.matches(&s, &p, 1_000_000));
+        }
+    }
+}

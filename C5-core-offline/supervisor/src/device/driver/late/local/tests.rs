@@ -20,6 +20,19 @@ pub(in crate::device::driver::late) fn release_states(f: &Frame) {
     x.decoders[0][3] = "PCM".into();
     assert_eq!(idle_state(&x, 3), Some(Idle::Pcm(0)));
     assert_eq!(idle_state(&x, 1), None);
+    let mut pcm = x.clone();
+    pcm.hdmi[3] = "48000".into();
+    pcm.decoders[0][4] = "2".into();
+    assert_eq!(pcm.fixture_pcm(), None);
+    pcm.decoders[0][0] = "HDMI_PORT3".into();
+    assert_eq!(pcm.fixture_pcm(), Some(0));
+    pcm.decoders.swap(0, 1);
+    assert_eq!(pcm.fixture_pcm(), Some(1));
+    pcm.decoders[0][1] = "1".into();
+    assert_eq!(pcm.fixture_pcm(), None);
+    pcm.decoders[0][1] = "0".into();
+    pcm.decoders[1][2] = "1".into();
+    assert_eq!(pcm.fixture_pcm(), None);
     x.decoders[1][1] = "1".into();
     assert_eq!(idle_state(&x, 3), None);
 }
@@ -58,6 +71,24 @@ fn exact_service_task_and_stream() {
         ),
         Some(3_200_070)
     );
+}
+#[test]
+fn final_observation_is_not_a_new_activation() {
+    let end = 25_200_071;
+    let observe = |log: &str| evidence::latest_pair(log, 2_000_000, end, 3163, 0, 48);
+    assert_eq!(observe(LOG), Some(3_200_070));
+    assert_eq!(rejection_time(LOG, 2_000_000, end, 3163, 0, 48), None);
+    assert_eq!(
+        rejection_time(LOG, 2_000_000, end - 1, 3163, 0, 48),
+        Some(3_200_070)
+    );
+    assert_eq!(
+        observe(&format!(
+            "{LOG}\n[ 25.000000] (03163:09369) alsa_decoder_stop"
+        )),
+        None
+    );
+    assert_eq!(observe(&LOG.replace("1.000000", "3.000000")), None);
 }
 #[test]
 fn incomplete_old_or_future_event() {

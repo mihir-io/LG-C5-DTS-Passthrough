@@ -1,6 +1,6 @@
 # Rust launcher and independent boot guard
 
-**Offline implementation for the C5 on 33.31.69.** No installer, Homebrew job or systemd unit is included. No C5 participated in this validation. The C5 timings in [First playback](FIRST-STREAM.md) were measured with the earlier temporary program. The new loading path needs its own timing and wake tests.
+**Development implementation for the C5 on 33.31.69.** The launcher has run in a bounded RAM trial with real HDMI traffic on a fully started C5. An actual startup job, shutdown handling and wake behavior still need testing. No installer, Homebrew job or systemd unit is included.
 
 ## What starts
 
@@ -20,7 +20,7 @@ The first unattended activation path targets the **measured eARC configuration**
 
 1. A future installer supplies an owner-only `c5-launcher` working directory on verified persistent storage and a private `bin` directory. The installed pair is `c5-supervisor` and the exact measured `earc_route-5.4.ko`. [Package verification](src/device/launcher/package.rs) checks ownership, modes, link count, lengths, image bytes and the running executable. The controller verifies the TV and makes a private RAM copy. The preexisting driver loader still requires the RAM location.
 2. Explicit setup records the intended mode, lifecycle, firmware, driver digest and supervisor digest before requesting the single `tv.model.edidType` change. Successful readback of `TrueHD+dts` allows the transition from `pending` to `armed`. The model operation uses the original exact two-file checks. An unrelated or preexisting override cannot be adopted. There is no routine rewrite of that field at boot.
-3. The [listener](src/device/driver/late/local/startup.rs) distinguishes a new signal from ordinary audio. A current HDMI clock alone is insufficient. The two processes independently reconstruct the live source and the same failed decoder request. A format change, later LG operation or different service invalidates old evidence. The 14-second rejection age and moving 18-second search window are retained. A quiet power-on start instead requires matching observations of the audio graph, receiver and profile.
+3. The [listener](src/device/driver/late/local/startup.rs) distinguishes a new signal from ordinary audio. A current HDMI clock alone is insufficient. The two processes independently reconstruct the live source and the same failed decoder request. A format change, later LG operation or different service invalidates old evidence. A quiet power-on start requires matching observations of the audio graph, receiver and profile.
 4. The [independent owner](src/device/launcher.rs) claims the permission **before even the diagnostic load**. It performs the audit, requires a fresh controller confirmation and checks the candidate again. A changed session after claim cannot cause an automatic second attempt. The controller retries only the previously rejected decoder, using the same TV-local packet, mute and routing checks as the RAM trial.
 5. The controller and owner exchange local heartbeats. The owner checks module identity, registrations, scope and DSP resets. The 25-second liveness check is local and does not limit the total time spent waiting for playback. The first-stream listener may wait indefinitely without consuming a permission.
 6. Stop and disable requests defer retirement during busy playback. The owner waits for a quiet candidate, then requires at least 2.1 seconds of unchanged audio state and counters before removal. It verifies restoration evidence, module absence and audio health. Lost communication starts bounded cleanup. If safe retirement cannot be established the owner refuses to force removal and leaves the permission spent. A fresh boot may be needed.
@@ -41,6 +41,16 @@ The [state code](src/device/launcher/state.rs) uses owner-only regular files, di
 With `once`, even success consumes the permission. With `recurring`, only an intentional stop followed by verified clean removal can renew a consumed permission. An unclean exit, timeout, unexplained loss of ownership or a disable request cannot renew it. A stop before the first attempt leaves the unspent permission intact. Regular polling and codec changes perform no state writes. Consuming and renewing a permission changes filesystem metadata.
 
 The first integration must establish when webOS can request clean shutdown while a quiet graph is still observable. If it kills the service without that handoff, the next fresh launch stays off after a prior load. The control path cannot unfreeze the kernel, promise a particular filesystem result after physical power loss or restore the original EDID before a source reads it. A still-active snapshot could also preserve live execution. No assumption depends on a unique boot ID.
+
+## Audio already playing at startup
+
+One stock restart with Quick Start+ off placed the initial PCM decoder request at 18.028 s and the end of the empty Homebrew job list at 31.06 s. The difference was 13.032 s. A DTS rejection at the same time would have left less than a second to finish the old checks.
+
+Each process now takes its own [early observation](src/device/driver/late/local/startup/opening.rs) before the expensive image checks. Each must see the actual LG rejection while it is less than 14 seconds old. A timestamp supplied by another process cannot qualify. The first sample consumes the observation. The owner and controller check the current path independently after the diagnostic. The owner checks again after the controller confirms.
+
+The initial observation can supply up to five seconds to finish validation, capped at 18 seconds from the rejection. It cannot shorten the existing 14-second allowance for ordinary playback. It cannot renew itself. The decoder slot, service generation, HDMI source and clock, profile, packet counters and link events must agree. A stopped clock, lost evidence, a newer LG decoder operation or a changed route disqualifies the old request. The 22-second log age bound still applies to the checks before decoder and mixer requests. The final read-only playback observation verifies the same logged pair and the current output without turning the age of the original failure into a playback error.
+
+If the first observation is already too late, the launcher leaves the stream alone. It cannot make a source switch from PCM to DTS. A failed attempt after the one-use permission was consumed still requires normal recovery.
 
 ## Control interface
 
@@ -74,4 +84,23 @@ Linux tests run with `cargo test --locked --offline`. The [guard tests](src/devi
 
 The tests interrupt processes and simulate I/O failures around the claim. They do not cut power, emulate an eMMC controller or execute an LG kernel operation.
 
-The next hardware step is an observation-only startup timing trace. Follow it with one-use activation trials, independent cold starts, a clean shutdown, a skipped second start and model rollback. Verify what the source actually read and what the C5 actually emitted before selecting recurring mode.
+The measurements above describe the original offline build. The feature `boot-lab` adds a finite [test harness](src/device/launcher/boot_lab.rs) to the revised executable. It uses a separate one-use receipt in a private RAM directory and an independent model rollback process. The lab commands are excluded from normal builds. The production launcher still requires durable storage for its receipt.
+
+## Delayed startup on the C5
+
+On a running C5, a silent HDMI 3 bitstream reached LG's unsupported-codec and failed-start messages before either launch process observed the input. The test fixture used that timestamp to delay entry and the original identity to veto a different source. Both processes then reconstructed the rejection themselves. The temporary model value was saved and restored for each run. There was no startup job. The actual power-on and first-stream paths share the same late recovery logic.
+
+| Revision | Policy | Source | Entry after rejection | Last pre-load check after rejection | eARC after entry |
+| --- | --- | --- | ---: | ---: | ---: |
+| Initial | Power-on | DTS core | 13.033 s | 17.494 s | 6.093 s |
+| Initial | First stream | DTS-HD MA | 13.032 s | 17.353 s | 5.968 s |
+| Revised | First stream | DTS core | 13.283 s | 17.286 s | 5.551 s |
+| Revised | Power-on | DTS-HD MA | 13.283 s | 17.282 s | 5.597 s |
+
+The first core run left only 0.14 seconds before the old age check at the end of the read-only playback observation. The revision separates that check from authorization and overlaps the two post-diagnostic reads. The owner still checks again after confirmation. Each revised run waited an extra 250 ms. The second process observed the failure at 13.642 s and 13.652 s. The smaller margin before first observation would be refused was **348 ms**. Boot load and scheduler variation remain unmeasured.
+
+All four runs had one decoder start, one accepted status event, the expected eARC callback and at least six seconds of continuous output with a stable underflow counter. The output transport was 48 kHz for core and 192 kHz for MA. The test used silent tracks and did not measure receiver lock or audible onset. Each run retired the driver after the source stopped, left the one-use receipt spent before cleanup, restored the two configuration hashes and all four profiles, and verified stereo PCM. The PCM check allows either decoder slot on the measured input, with an unchanged assignment and the other decoder idle.
+
+Both normal and lab builds passed Clippy and 151 native tests plus 149 ARM tests under QEMU. Both matched 2,249 earlier decisions across 19 recordings and rejected 34 injected failures. The C5 also reproduced all 2,249 decisions using the revised lab executable. The default ARM binary was 1,481,540 bytes, SHA-256 `1c3d296011442481d23b63a25a8af564369b1fb76b11510b1f04c260485d4790`. The revised lab build used for live playback was `0fcb569ae9947fe1179915e30b983644fd05c0793f9dca18db5cc9eb1ee753e2`.
+
+The remaining questions are whether a real job can start both observers in time on a busy boot, whether it retires cleanly on shutdown, and whether the next start correctly skips a spent one-use receipt. These RAM trials cannot answer those questions.

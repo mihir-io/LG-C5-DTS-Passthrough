@@ -37,6 +37,8 @@ impl Trial {
 }
 use evidence::{classify, pid, rejection_time, session, slot_for, stopped, Link};
 
+const FRESH: u64 = 14_000_000;
+
 pub(super) struct Proof {
     pub(super) port: usize,
     slot: usize,
@@ -56,6 +58,18 @@ fn selected(s: &Snapshot) -> Result<usize> {
 }
 impl Proof {
     fn detect(s: &Snapshot, after: u64) -> Result<Self> {
+        let proof = Self::read(s, after)?;
+        check(
+            now()
+                .checked_sub(proof.rejected)
+                .is_some_and(|age| age < FRESH),
+            "old decoder event",
+        )?;
+        Ok(proof)
+    }
+    // Only launcher startup may qualify a read against a previously
+    // captured, still-live rejection. Other callers must use detect.
+    fn read(s: &Snapshot, after: u64) -> Result<Self> {
         let port = selected(s)?;
         let f = Frame::read(port)?;
         let sig = classify(&f).ok_or("no live DTS")?;
@@ -64,10 +78,6 @@ impl Proof {
         let lines = command("dmesg", &[], 2)?;
         let rejected = rejection_time(&lines, after, now(), pid(s)?, slot, sig.code)
             .ok_or("no fresh LG rejection")?;
-        check(
-            now().saturating_sub(rejected) < 14_000_000,
-            "old decoder event",
-        )?;
         let proof = Self {
             port,
             slot,
@@ -167,6 +177,20 @@ impl Proof {
     ) -> Result<()> {
         let (a, b) = self.advancing(s, id, inspect)?;
         self.fresh(s)?;
+        self.report_progress(phase, a, b)
+    }
+    // Final observation only. No decoder or mixer request follows this check.
+    pub(super) fn playback(&self, s: &Snapshot, id: u64) -> Result<()> {
+        let (a, b) = self.advancing(s, id, || Ok(()))?;
+        let log = command("dmesg", &[], 2)?;
+        check(
+            evidence::latest_pair(&log, self.after, now(), pid(s)?, self.slot, self.sig.code)
+                == Some(self.rejected),
+            "LG decoder generation changed during playback",
+        )?;
+        self.report_progress("complete", a, b)
+    }
+    fn report_progress(&self, phase: &str, a: Link, b: Link) -> Result<()> {
         report(
             &json!({"local_proof":phase,"at":now(),"audio_info":[a.audio,b.audio],
             "video_info":[a.video,b.video],"port":self.port,"slot":self.slot}),
@@ -300,7 +324,12 @@ pub(in crate::device) fn hold(trial: Trial) -> Result<()> {
     say("removed")
 }
 
-fn listen(p: &Proof, s: &Snapshot, id: u64, g: &mut Guard) -> Result<()> {
+fn listen(
+    p: &Proof,
+    s: &Snapshot,
+    id: u64,
+    mut heartbeat: impl FnMut() -> Result<()>,
+) -> Result<()> {
     let t = now();
     let first = Frame::read(p.port)?.underflow()?;
     let mut next = t;
@@ -351,7 +380,7 @@ fn listen(p: &Proof, s: &Snapshot, id: u64, g: &mut Guard) -> Result<()> {
                 c["calls_matched"] > 0 && c["input_starts"] == 1 && c["hd_status_accepts"] == 1,
                 "unexpected restart",
             )?;
-            g.send("tick")?;
+            heartbeat()?;
             check(
                 foreground()? == s.front && services()? == s.services && menu()? == s.menu,
                 "new playback context",
@@ -431,7 +460,7 @@ fn recover(s: &Snapshot, p: &Proof, resident: Option<(&mut Guard, Trial)>) -> Re
         attempt.work()?;
         g.send("tick")?;
         report(&json!({"recovered":p.sig.name,"port":p.port,"id":id,"at":now(),"slot":p.slot}))?;
-        listen(p, s, id, &mut g)
+        listen(p, s, id, || g.send("tick"))
     })();
     if let Err(reason) = outcome {
         let _ = report(&json!({"retry_error":reason,"at":now()}));
@@ -706,6 +735,19 @@ fn fixture_run(secondary: bool, trial: Trial) -> Result<()> {
                 "need DTS core first",
             )?;
             return recover(&s, &p, Some((&mut g, trial)));
+        }
+        #[cfg(feature = "boot-lab")]
+        if let (true, Some(mode @ ("--c5-boot-gap" | "--c5-boot-gap-extra"))) =
+            (secondary, std::env::args().nth(1).as_deref())
+        {
+            use crate::device::launcher::{boot_lab, Policy};
+            let extra = mode == "--c5-boot-gap-extra";
+            let policy = if (p.sig.code == 48) != extra {
+                Policy::PowerOn
+            } else {
+                Policy::FirstStream
+            };
+            return boot_lab::run(&p.ticket(&s)?, p.rejected, policy, extra);
         }
         let status = Command::new("/proc/self/exe")
             .arg("--c5-rejoin-once")

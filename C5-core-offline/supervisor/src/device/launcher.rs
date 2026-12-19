@@ -9,6 +9,8 @@ use state::{Locked, Request, Store};
 use std::os::unix::fs::MetadataExt;
 use std::sync::mpsc::Receiver;
 
+#[cfg(feature = "boot-lab")]
+pub(in crate::device) mod boot_lab;
 mod package;
 mod state;
 pub(super) use package::Stage;
@@ -220,8 +222,11 @@ fn owner_loop<B: Backend>(locked: Locked, b: &B, pipe: &mut impl Wire) -> Result
         authorized()?;
         let evidence = b.audit(&candidate)?;
         authorized()?;
-        b.verify(&candidate)?;
+        // The diagnostic is over. Both processes can now independently
+        // re-read the live path. Neither can load on this message. The owner
+        // still verifies once more after receiving confirmation.
         pipe.send("audited")?;
+        b.verify(&candidate)?;
         check(pipe.read(9)? == "confirmed", "no activation confirmation")?;
         b.verify(&candidate)?;
         authorized()?;
@@ -253,15 +258,21 @@ fn owner_loop<B: Backend>(locked: Locked, b: &B, pipe: &mut impl Wire) -> Result
 }
 
 fn owner_main() -> Result<()> {
-    let d = store()?;
     let locked = disk(store()?.lock())?;
-    if disk(locked.ready())?.is_some() {
+    let active = disk(locked.ready())?.is_some();
+    let tv = if active {
+        startup::Tv::open()
+    } else {
+        startup::Tv::empty()
+    };
+    let d = store()?;
+    if active {
         stage()?;
     }
     let mut pipe = Pipe(receive(std::io::stdin())?);
     say("ready")?;
     check(pipe.read(5)? == "begin", "launcher handshake")?;
-    let outcome = owner_loop(locked, &startup::Tv, &mut pipe);
+    let outcome = owner_loop(locked, &tv, &mut pipe);
     // Reopen exclusively. A competing launcher, changed mount, corrupt
     // receipt or a still-busy driver vetoes recovery. No automatic rearm.
     let final_lock = disk(d.lock())?;
@@ -278,6 +289,7 @@ fn supervise() -> Result<()> {
         }
         return Ok(());
     }
+    let tv = startup::Tv::open();
     let stage = Stage::prepare()?;
     // The child independently acquires the lock and revalidates the
     // receipt and the staged image. No decision crosses this handoff.
@@ -300,7 +312,7 @@ fn supervise() -> Result<()> {
                 _ => return Err("unexpected launcher state"),
             }
         }
-        let Some(candidate) = listener.sample()? else {
+        let Some(candidate) = listener.sample(&tv)? else {
             sleep(100);
             continue;
         };
@@ -314,7 +326,7 @@ fn supervise() -> Result<()> {
             "audited" => (),
             _ => return Err("launcher audit failed"),
         }
-        startup::Tv.verify(&candidate)?;
+        tv.verify(&candidate)?;
         g.send("confirmed")?;
         let ack = g.reply(17_000)?;
         let id = ack
@@ -322,7 +334,7 @@ fn supervise() -> Result<()> {
             .and_then(|s| s.parse::<u64>().ok())
             .filter(|n| *n != 0)
             .ok_or("no resident identity")?;
-        startup::resume(candidate, id)?;
+        startup::resume(&tv, &candidate, id)?;
         loop {
             g.send("tick")?;
             match g.reply(20_000)?.as_str() {
@@ -337,6 +349,8 @@ fn supervise() -> Result<()> {
 pub(super) fn dispatch(mode: &str) -> Result<()> {
     let args: Vec<_> = std::env::args().skip(2).collect();
     match (mode, args.as_slice()) {
+        #[cfg(feature = "boot-lab")]
+        ("--c5-launch-lab-owner", []) => boot_lab::child(),
         ("--c5-launch", []) => supervise(),
         ("--c5-launch-owner", []) => owner_main(),
         ("--c5-launch-arm", [mode, cycle]) => prepare(Config::parse(mode, cycle)?),

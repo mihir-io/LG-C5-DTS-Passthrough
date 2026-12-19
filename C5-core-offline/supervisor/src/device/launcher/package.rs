@@ -66,6 +66,17 @@ pub(in crate::device) struct Stage {
     identity: (u64, u64),
 }
 impl Stage {
+    #[cfg(feature = "boot-lab")]
+    pub(super) fn lab() -> Result<Self> {
+        system()?;
+        let pair = read_pair(
+            &disk(std::env::current_dir())?,
+            0,
+            &sha(&raw("/proc/self/exe", 4_000_000)?),
+            driver::IMAGE,
+        )?;
+        Self::copy(&pair, Path::new("/tmp"), 0)
+    }
     pub(super) fn prepare() -> Result<Self> {
         system()?;
         Self::copy(&installed()?, Path::new("/tmp"), 0)

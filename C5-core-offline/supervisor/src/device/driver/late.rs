@@ -102,7 +102,7 @@ fn baseline() -> Result<Snapshot> {
             && s.pins == [1, 1],
         "late preimage",
     )?;
-    stable_pcm(true, 0)?;
+    audio::stable_fixture_pcm()?;
     Ok(s)
 }
 fn home_clean(base: &Snapshot) -> Result<()> {
@@ -513,7 +513,10 @@ impl Attempt<'_> {
             under = Some(value);
             sleep(200);
         }
-        self.confirm("complete")?;
+        match self.proof {
+            Evidence::Peer(_) => self.confirm("complete")?,
+            Evidence::Tv(p) => p.playback(self.base, self.id)?,
+        }
         let logs = log(self.since)?;
         let c = counters()?;
         let cb = crate::output::verify(&logs, self.since, now(), self.sig.name, self.slot, true);

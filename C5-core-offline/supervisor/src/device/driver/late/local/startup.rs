@@ -3,8 +3,27 @@
 //! accepting a port, codec, mixer operation or address over the pipe.
 use super::*;
 use crate::device::launcher::{Backend, Policy};
+use std::cell::Cell;
+mod opening;
+use opening::Opening;
 
-pub(in crate::device) struct Tv;
+pub(in crate::device) struct Tv(Cell<Option<Opening>>);
+
+impl Tv {
+    pub(in crate::device) fn empty() -> Self {
+        Self(Cell::new(None))
+    }
+    // Each process makes its own observation before expensive image checks.
+    // No timestamp, duration or readiness flag is accepted from its peer.
+    pub(in crate::device) fn open() -> Self {
+        let opening = Opening::capture();
+        #[cfg(feature = "boot-lab")]
+        if let Err(reason) = &opening {
+            eprintln!("opening: {reason}");
+        }
+        Self(Cell::new(opening.ok()))
+    }
+}
 
 #[derive(Clone, PartialEq, Debug)]
 struct Quiet {
@@ -60,6 +79,7 @@ struct Waiting {
 struct Rejected {
     snapshot: Snapshot,
     proof: Proof,
+    deadline: opening::Deadline,
 }
 enum Kind {
     Quiet(Waiting),
@@ -86,16 +106,18 @@ fn preconditions() -> Result<()> {
     )
 }
 
-fn identify(policy: Policy, after: u64) -> Result<Candidate> {
+fn identify(policy: Policy, after: u64, opening: Option<Opening>) -> Result<Candidate> {
     preconditions()?;
     let input = Frame::input()?;
     if let Some(sig) = first::hint(&input) {
         let s = Snapshot::capture(true)?;
-        let p = Proof::detect(&s, first::lower_bound(after, now()))?;
+        let p = Proof::read(&s, first::lower_bound(after, now()))?;
         check(p.sig.code == sig.code, "changed format")?;
+        let deadline = opening::deadline(opening.as_ref(), &s, &p, now())?;
         return Ok(Candidate(Kind::Stream(Box::new(Rejected {
             snapshot: s,
             proof: p,
+            deadline,
         }))));
     }
     check(policy == Policy::PowerOn, "no first DTS stream")?;
@@ -154,7 +176,8 @@ impl Listener {
         };
         Some((hint.map(|h| h.0), floor))
     }
-    pub(in crate::device) fn sample(&mut self) -> Result<Option<Candidate>> {
+    pub(in crate::device) fn sample(&mut self, tv: &Tv) -> Result<Option<Candidate>> {
+        let opening = tv.0.take();
         let t = now();
         let Ok(input) = Frame::input() else {
             self.window = first::Window::new(t);
@@ -180,8 +203,13 @@ impl Listener {
         if changed {
             return Ok(None);
         }
-        let Ok(c) = identify(self.policy, floor) else {
-            return Ok(None);
+        let c = match identify(self.policy, floor, opening) {
+            Ok(c) => c,
+            Err(_reason) => {
+                #[cfg(feature = "boot-lab")]
+                eprintln!("listener: {_reason}");
+                return Ok(None);
+            }
         };
         match (&c.0, hint) {
             (Kind::Stream(r), Some(code))
@@ -221,7 +249,7 @@ fn quiet_release(id: u64) -> Result<()> {
 impl Backend for Tv {
     type Candidate = Candidate;
     fn identify(&self, policy: Policy) -> Result<Candidate> {
-        identify(policy, 0)
+        identify(policy, 0, self.0.take())
     }
     fn ticket(c: &Candidate) -> Result<String> {
         match &c.0 {
@@ -238,8 +266,10 @@ impl Backend for Tv {
                 p.advancing(s, 0, || p.context(s, 0))?;
                 p.check_stopped(s)?;
                 p.fresh(s)?;
+                #[cfg(feature = "boot-lab")]
+                eprintln!("verify {}", now().saturating_sub(p.rejected));
                 check(
-                    now().saturating_sub(p.rejected) < 14_000_000,
+                    r.deadline.valid(now(), standby::awake()),
                     "stale activation",
                 )
             }
@@ -319,10 +349,10 @@ impl Backend for Tv {
 
 // Only the controller can retry the one rejected decoder. Normal startup
 // and all later format changes leave decoder selection to LG.
-pub(in crate::device) fn resume(candidate: Candidate, id: u64) -> Result<()> {
+pub(in crate::device) fn resume(tv: &Tv, candidate: &Candidate, id: u64) -> Result<()> {
     let since = now();
-    Tv.healthy(id)?;
-    if let Kind::Stream(r) = candidate.0 {
+    tv.healthy(id)?;
+    if let Kind::Stream(r) = &candidate.0 {
         let p = &r.proof;
         Attempt {
             proof: Evidence::Tv(p),
@@ -335,6 +365,19 @@ pub(in crate::device) fn resume(candidate: Candidate, id: u64) -> Result<()> {
         .work()?;
     }
     Ok(())
+}
+
+#[cfg(feature = "boot-lab")]
+pub(in crate::device) fn observe_lab(c: &Candidate, id: u64, g: &mut Guard) -> Result<()> {
+    let Kind::Stream(r) = &c.0 else {
+        return Err("no lab stream");
+    };
+    let p = &r.proof;
+    report(&json!({"recovered":p.sig.name,"port":p.port,"id":id,"at":now(),"slot":p.slot}))?;
+    listen(p, &r.snapshot, id, || {
+        g.send("tick")?;
+        g.expect("resident", 5000)
+    })
 }
 
 #[cfg(test)]
