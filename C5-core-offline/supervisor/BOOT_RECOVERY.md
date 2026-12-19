@@ -1,5 +1,7 @@
 # C5 recovery if SSH is unavailable
 
+For the proposed first driver trial see [One-use startup permission](BOOT_TRIAL.md). That experiment protects against repeating a driver attempt. Restoring a saved model override is a separate responsibility.
+
 **Lab policy for firmware 33.31.69** — keep `TrueHD+dts` enabled across playback checks in the same guarded session. Return to `TrueHD` when the temporary session ends. A permanent installation could retain the enabled value across normal starts. No independent way to restore the factory key before LG consumes it has been verified on this TV. The initial offline investigation was followed by the two controlled startup trials below.
 
 ## What survives

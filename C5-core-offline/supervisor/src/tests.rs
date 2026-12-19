@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+mod boot_permit;
 mod model_views;
 
 use super::*;
