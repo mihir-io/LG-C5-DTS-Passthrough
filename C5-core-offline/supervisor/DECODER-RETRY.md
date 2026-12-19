@@ -4,7 +4,7 @@ LG C5 · webOS 25 · firmware 33.31.69 · 19 December 2026
 
 **The running C5 recovered both DTS core and DTS-HD MA on eARC after it had rejected the first decoder request.** Each stream kept running on the same HDMI input. Loading the driver left the decoder stopped. Selecting the codec again and starting the decoder left the output on PCM. A single reapplication of the existing eARC output selection completed each recovery. The HDMI service kept the same process and activation time.
 
-The original analysis used the installed ARM32 HDMI components, the saved ARM64 kernel and the [resident audio rules](../resident/README.md). The replay modeled the source, DSP, mixer connections, callback delivery and timing. The separate [hardware trial](#hardware-trial) tested the resulting prediction with real HDMI input. Both samples were silent. This experiment is isolated from ordinary supervision. No automatic retry or boot job is enabled.
+The original analysis used the installed ARM32 HDMI components, the saved ARM64 kernel and the [resident audio rules](../resident/README.md). The replay modeled the source, DSP, mixer connections, callback delivery and timing. The separate [hardware trial](#hardware-trial) tested the resulting prediction with real HDMI input. The initial trials used silent samples. A later [audible repeat](#audible-repeat) confirmed sound for both formats. This experiment is isolated from ordinary supervision. No automatic retry or boot job is enabled.
 
 ## Which failure are we recovering?
 
@@ -125,6 +125,24 @@ An initial attempt stopped before decoder Start when two valid source samples re
 The source painted all 2,219 decoded frames over 46.24 seconds. Cue numbers identify when a label appeared at the source. They are not synchronized measurements of the panel. The largest source frame interval after the first two frames was 34.6 ms during the HD unload. The observation supports visible continuity on this run. There was no capture of individual panel frames or audible recovery time.
 
 The C5 reported DSP bypass for both formats. All four EDIDs, both database hashes and the saved EDID cache matched the start of this repeat. The driver was absent, `TrueHD` was restored and HDMI 1 carried unmuted 48 kHz PCM. The six monitored services retained their PIDs with zero restarts. The DSP reset counter remained zero.
+
+### Audible repeat
+
+**The listener heard both DTS core and DTS-HD MA after the driver loaded during ongoing playback.** The same guard ran on the C5. A continuous 48 fps video showed numbered rising and falling chirps every 256 ms. The counter used the HDMI source's hardware sample position, subtracting 384 ms of initial padding. The test signals peaked at −21 dBFS on the center channel. We checked the decoded HD stream, its embedded core, and the compressed payload of every burst in each repeating sequence.
+
+| Measurement in this run | DTS core | DTS-HD MA |
+|---|---:|---:|
+| Rejection to eARC callback, including diagnostic waits | 6.912 s | 6.036 s |
+| Bypass match to eARC callback | 34.9 ms | 107.8 ms |
+| Source timer when the output request acknowledgment appeared | 7.19 s | 6.24 s |
+| C5 non-PCM carrier | 48 kHz | 192 kHz |
+| First audible tone, listener estimate | Heard, number unknown | Around 38 |
+
+The HD counter displayed 38 from 9.51 to 9.78 s. The output acknowledgment appeared during tone 25. The C5 callback followed the bypass match by about 108 ms. Using the displayed acknowledgment as an approximate reference places the callback near 6.35 s on the source timer. The listener's estimate therefore suggests **roughly three more seconds before audible HD sound**. This figure includes uncertainty from the observation, the control path, video presentation and the output chain. There was no synchronized microphone or eARC capture. We cannot assign the wait to an individual device.
+
+Time until the first audible sound and lip sync during sustained playback are different measurements. We made no new lip-sync measurement here. The experiment also does not predict a normal startup delay. It deliberately waits at several stages to separate the effects of loading, starting and routing.
+
+The source rendered 2,519 frames and its hardware sample position advanced throughout both streams. Each run produced a single bypass match and matching accepted status. The original `TrueHD` model, both configuration database hashes, the saved EDID cache and all four input profiles were verified after cleanup. HDMI 1 resumed unmuted PCM. The module was absent, with zero DSP resets and zero restarts for the six monitored services.
 
 ### Implications for startup
 
