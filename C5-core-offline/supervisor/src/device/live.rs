@@ -741,6 +741,31 @@ fn run(
     driver: &mut guard::Guard,
     plan: Plan,
 ) -> Result<()> {
+    supervise(base, id, start, profile, driver, |engine| {
+        if plan == Plan::Independent {
+            return standalone::listen(engine);
+        }
+        let rx = guard::receive(std::io::stdin())?;
+        if let Plan::Outputs(playing) = plan {
+            resident::exercise(engine, &rx, playing)
+        } else if plan == Plan::Resident {
+            resident::monitor(engine, &rx, false, false)
+        } else {
+            engine.clip(&rx, plan)
+        }
+    })
+}
+
+// The late-start case enters the same session before its first mixer
+// request. The sampler and both leases survive the handoff to playback.
+pub(super) fn supervise(
+    base: &Snapshot,
+    id: u64,
+    start: u64,
+    profile: &mut guard::Guard,
+    driver: &mut guard::Guard,
+    work: impl FnOnce(&mut Engine<'_>) -> Result<()>,
+) -> Result<()> {
     let sampler = Sampler::start(id, base.enhanced)?;
     let mut engine = Engine {
         base,
@@ -765,18 +790,7 @@ fn run(
         },
     )?;
     engine.stats()?;
-    let result = if plan == Plan::Independent {
-        standalone::listen(&mut engine)
-    } else {
-        let rx = guard::receive(std::io::stdin())?;
-        if let Plan::Outputs(playing) = plan {
-            resident::exercise(&mut engine, &rx, playing)
-        } else if plan == Plan::Resident {
-            resident::monitor(&mut engine, &rx, false, false)
-        } else {
-            engine.clip(&rx, plan)
-        }
-    };
+    let result = work(&mut engine);
     let counts = engine.sampler.finish();
     if result.is_err() || counts.is_err() {
         report(&json!({"stopped":result.err(),"sampler_error":counts.as_ref().err()}))?;
