@@ -1,6 +1,6 @@
 # Rust launcher and independent boot guard
 
-**Development implementation for the C5 on 33.31.69.** The launcher has run in a bounded RAM trial with real HDMI traffic on a fully started C5. An actual startup job, shutdown handling and wake behavior still need testing. No installer, Homebrew job or systemd unit is included.
+**Development implementation for the C5 on 33.31.69.** The launcher ran in bounded RAM trials with real HDMI traffic on a fully started C5. A separate [one-use timing job](#real-homebrew-job-timing) ran during three stock restarts. Driver activation during boot, clean shutdown and wake behavior still need testing. No installer or automatic driver startup job is included.
 
 ## What starts
 
@@ -103,4 +103,22 @@ All four runs had one decoder start, one accepted status event, the expected eAR
 
 Both normal and lab builds passed Clippy and 151 native tests plus 149 ARM tests under QEMU. Both matched 2,249 earlier decisions across 19 recordings and rejected 34 injected failures. The C5 also reproduced all 2,249 decisions using the revised lab executable. The default ARM binary was 1,481,540 bytes, SHA-256 `1c3d296011442481d23b63a25a8af564369b1fb76b11510b1f04c260485d4790`. The revised lab build used for live playback was `0fcb569ae9947fe1179915e30b983644fd05c0793f9dca18db5cc9eb1ee753e2`.
 
-The remaining questions are whether a real job can start both observers in time on a busy boot, whether it retires cleanly on shutdown, and whether the next start correctly skips a spent one-use receipt. These RAM trials cannot answer those questions.
+## Real Homebrew job timing
+
+We ran the [one-use Rust observer](examples/startup_once.rs) on three separate orderly restarts with Quick Start+ off, HDMI 3 selected, eARC on and the model left at `TrueHD`. The source sent silent audio across the restart. For the encoded controls it sent the bitstream even though the stock EDID did not offer DTS. There was no DTS driver, supervisor, model change or HDMI service restart in these controls.
+
+The observer samples `CLOCK_BOOTTIME` on entry to `main`. It checks the job's path, owner, mode, single link and identity against the running image. It removes its own entry, syncs the directory and records a second timestamp. It writes one exclusive report to tmpfs and exits. Each run required separately staging the executable. This tests real scheduling and self-removal. It does not exercise the launcher's receipt or its independent owner.
+
+| Source | LG event during boot | Job entry | Event to entry | Removal and sync | Output observed |
+| --- | --- | ---: | ---: | ---: | --- |
+| PCM, 48 kHz | Selected PCM decoder at 18.239 s | 32.367 s | 14.128 s | 1.843 ms | Stereo PCM |
+| DTS core, 48 kHz | HDMI type changed to DTS at 18.992 s | 30.468 s | 11.476 s | 4.614 ms | Zero channels reported |
+| DTS-HD MA, 192 kHz transport | HDMI type changed to DTS_HD at 18.619 s | 32.048 s | 13.428 s | 8.973 ms | Zero channels reported |
+
+The two encoded events are **HDMI format detections**. The audio output service continued to report no input codec. Core had a brief PCM start and stop before DTS detection. Neither log showed the unsupported DTS codec and failed decoder start required for a retry. There is no measured rejection age for either boot. The job entry times varied by 1.899 s. The PCM interval alone exceeded 14 s, so the earlier empty-directory estimate cannot guarantee a timely observation. The launcher still requires both processes to observe a genuine rejection within 14 s.
+
+Homebrew's failsafe marker was present at all three entries and observed clear at 42.98, 41.23 and 42.10 s respectively. The DSP reset count and restart counters for the monitored services stayed at zero. The original HDMI 1 profile returned after selecting that input. We verified stereo PCM, returned to HDMI 3, removed the RAM report and compared all four EDID readbacks, both configuration databases, the EDID cache and Homebrew's startup script with the baseline. All eight hashes matched and the job directory was empty.
+
+The timing example passed Clippy with warnings denied and its filesystem test on native Linux and ARMv7 under QEMU. The tested ARM image was 345,620 bytes, SHA-256 `08cc6c01368ca8a5517611aa7c0a5cd7e6247e9a67abdc1400dbfa84d6c0c283`.
+
+The next comparison needs `TrueHD+dts` in effect across startup with no driver loaded. Measure the actual decoder events and both observation times before deciding whether to change any time limit. Shutdown, clean retirement and skipping a spent receipt on a fresh launch remain separate tests.

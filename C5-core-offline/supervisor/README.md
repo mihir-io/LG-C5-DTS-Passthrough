@@ -1,6 +1,6 @@
 # C5 audio supervisor for ARC, eARC and Optical
 
-The [Rust launcher and independent boot guard](LAUNCHER.md) support power-on and first-stream loading in offline validation. The new automatic activation path is scoped to the measured eARC configuration. No startup job has been installed or tested on the C5.
+The [Rust launcher and independent boot guard](LAUNCHER.md) recovered both DTS formats in power-on and first-stream trials on an already running C5. A [one-use startup observer](LAUNCHER.md#real-homebrew-job-timing) measured three stock restarts. Automatic driver activation at boot remains untested. The new activation path is scoped to the measured eARC configuration.
 
 One Rust executable handles observations, audio decisions, driver control and recovery on the test C5. One [resident C driver](../resident/README.md) handles ARC, eARC and Optical. The crate forbids unsafe Rust in its own sources. That check covers neither dependencies nor the kernel or driver.
 
