@@ -269,6 +269,13 @@ struct View {
 }
 
 fn observe() -> Result<View> {
+    observe_for(None)
+}
+
+// For late recovery, apply the exact session and the capability checks
+// to the same fresh readings. Keep the two-sided link, settings, driver
+// and foreground checks. Never reuse an observation across mixer requests.
+fn observe_for(expected: Option<&Snapshot>) -> Result<View> {
     let at = now();
     let front = foreground()?;
     let settings = menu_all()?;
@@ -309,7 +316,21 @@ fn observe() -> Result<View> {
     } else {
         false
     };
-    let generation = inputs.generation(&state, &services()?);
+    let units = services()?;
+    if let Some(s) = expected {
+        let (enhanced, receiver) = receiver_from(&front, &state, &info)?;
+        check(
+            front == s.front
+                && menu_from(&settings)? == s.menu
+                && units == s.services
+                && model == s.model
+                && enhanced == s.enhanced
+                && receiver == s.receiver
+                && ports.iter().map(|p| &p.digest).eq(s.ports.iter()),
+            "recovery observation changed",
+        )?;
+    }
+    let generation = inputs.generation(&state, &units);
     check(
         front == foreground()?
             && links == levels()?

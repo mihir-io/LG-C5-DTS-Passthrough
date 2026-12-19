@@ -133,14 +133,10 @@ pub(super) fn rejection_time(
 }
 
 pub(super) fn classify(f: &Frame) -> Option<Signal> {
-    if !f.clocked() || !f.output(true) {
+    if !f.output(true) {
         return None;
     }
-    match (f.hdmi[2].as_str(), f.hdmi[3].as_str()) {
-        ("DTS", "48000") => Some(signal(false)),
-        ("DTS_HD", "192000") => Some(signal(true)),
-        _ => None,
-    }
+    first::hint(&f.hdmi)
 }
 pub(super) fn slot_for(
     f: &Frame,
@@ -171,20 +167,14 @@ pub(super) fn session(s: &Snapshot, port: usize, id: u64) -> Result<()> {
             && s.owner == 0
             && s.absent
             && owner()? == id
-            && services()? == s.services
-            && menu()? == s.menu
-            && model()? == s.model
             && database()? == s.db
             && link_pair(port, sink)? == [1, 1]
-            && receiver_on(&s.front)?.1 == s.receiver
-            && foreground()? == s.front
-            && ports()? == s.ports
-            && owner()? == id,
+            && empty_unchanged(s)?,
         "recovery session changed",
     )?;
-    let selected = s
-        .ports
-        .get(port.checked_sub(1).ok_or("socket")?)
-        .ok_or("socket")?;
-    crate::device::standalone::recovery_route(port, selected, id)
+    crate::device::standalone::recovery_route(port, s, id)?;
+    check(
+        owner()? == id && empty_unchanged(s)?,
+        "recovery owner or cable changed",
+    )
 }

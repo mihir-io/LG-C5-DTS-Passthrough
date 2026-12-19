@@ -3,10 +3,12 @@
 use super::*;
 mod endurance;
 mod evidence;
+mod first;
 mod standby;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::device) enum Trial {
     Short,
+    First,
     Endurance,
     Standby,
 }
@@ -14,6 +16,8 @@ impl Trial {
     fn wait(self, rx: &Receiver<String>, driver: bool) -> &'static str {
         let period = if driver { 21_000_000 } else { 68_000_000 };
         let limit = match (self, driver) {
+            (Trial::First, true) => 85_000_000,
+            (Trial::First, false) => 215_000_000,
             (Trial::Standby, true) => 240_000_000,
             (Trial::Standby, false) => 355_000_000,
             (Trial::Endurance, true) => endurance::DRIVER_LIMIT,
@@ -108,7 +112,7 @@ impl Proof {
             "LG decoder generation changed",
         )
     }
-    fn advancing(&self, s: &Snapshot, id: u64) -> Result<(Link, Link)> {
+    fn sample_link(&self, s: &Snapshot, id: u64) -> Result<(u64, Link)> {
         let t = now();
         let a = Link::read(self.port)?;
         check(
@@ -118,7 +122,29 @@ impl Proof {
                 && self.binding(&Frame::read(self.port)?, s, id) == Some(self.slot),
             "input generation changed",
         )?;
-        sleep(122);
+        Ok((t, a))
+    }
+    // Include time spent reading the route in the packet observation.
+    // No writes or external authorization can occur inside this interval.
+    // If the query was slow, gather an entirely fresh pair of samples.
+    fn advancing(
+        &self,
+        s: &Snapshot,
+        id: u64,
+        inspect: impl FnOnce() -> Result<()>,
+    ) -> Result<(Link, Link)> {
+        let (mut t, mut a) = self.sample_link(s, id)?;
+        let started = now();
+        inspect()?;
+        if now() - t > 420_000 {
+            (t, a) = self.sample_link(s, id)?;
+            sleep(122);
+        } else {
+            let remaining = 122_000u64.saturating_sub(now() - started);
+            if remaining > 0 {
+                sleep(remaining.div_ceil(1_000));
+            }
+        }
         let b = Link::read(self.port)?;
         check(
             a.advances(b, now() - t)
@@ -129,7 +155,16 @@ impl Proof {
         Ok((a, b))
     }
     pub(super) fn progress(&self, s: &Snapshot, id: u64, phase: &str) -> Result<()> {
-        let (a, b) = self.advancing(s, id)?;
+        self.confirm_during(s, id, phase, || Ok(()))
+    }
+    pub(super) fn confirm_during(
+        &self,
+        s: &Snapshot,
+        id: u64,
+        phase: &str,
+        inspect: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let (a, b) = self.advancing(s, id, inspect)?;
         self.fresh(s)?;
         report(
             &json!({"local_proof":phase,"at":now(),"audio_info":[a.audio,b.audio],
@@ -237,8 +272,7 @@ pub(in crate::device) fn hold(trial: Trial) -> Result<()> {
     let s = Snapshot::capture(true)?;
     let p = Proof::detect(&s, now().saturating_sub(20_000_000))?;
     check(p.ticket(&s)? == ticket, "different rejection")?;
-    p.context(&s, 0)?;
-    p.advancing(&s, 0)?;
+    p.advancing(&s, 0, || p.context(&s, 0))?;
     p.check_stopped(&s)?;
     let start = now();
     insert(false)?;
@@ -250,7 +284,7 @@ pub(in crate::device) fn hold(trial: Trial) -> Result<()> {
         rx.recv_timeout(Duration::from_secs(6)).as_deref() == Ok("confirmed"),
         "local insertion cancelled",
     )?;
-    p.advancing(&s, 0)?;
+    p.advancing(&s, 0, || Ok(()))?;
     p.check_stopped(&s)?;
     p.fresh(&s)?;
     with_driver(&original, |id| {
@@ -342,14 +376,14 @@ fn listen(p: &Proof, s: &Snapshot, id: u64, g: &mut Guard) -> Result<()> {
 }
 
 fn recover(s: &Snapshot, p: &Proof, resident: Option<(&mut Guard, Trial)>) -> Result<()> {
-    p.context(s, 0)?;
-    p.progress(s, 0, "audit")?;
+    p.confirm_during(s, 0, "audit", || p.context(s, 0))?;
     p.check_stopped(s)?;
     report_frame("before_load", &Frame::read(p.port)?, p.slot, p.port)?;
     report(
         &json!({"standalone":true,"rejection_us":p.rejected,"at":now(),"port":p.port,"codec":p.sig.name,"slot":p.slot}),
     )?;
     let mut g = armed_guard(match resident.as_ref().map(|x| x.1) {
+        Some(Trial::First) => "--c5-first-driver",
         Some(Trial::Standby) => "--c5-standby-driver",
         Some(Trial::Endurance) => "--c5-endurance-driver",
         _ => "--c5-rejoin-driver",
@@ -357,14 +391,16 @@ fn recover(s: &Snapshot, p: &Proof, resident: Option<(&mut Guard, Trial)>) -> Re
     let outcome = (|| {
         g.send(&p.ticket(s)?)?;
         g.expect("audited", 10500)?;
-        p.context(s, 0)?;
-        p.progress(s, 0, "insertion")?;
+        report(&json!({"audit_ready_us":now()}))?;
+        p.confirm_during(s, 0, "insertion", || p.context(s, 0))?;
         p.check_stopped(s)?;
         g.send("confirmed")?;
+        report(&json!({"insert_requested_us":now()}))?;
         g.expect("active", 9000)?;
         let id = owner()?;
         let since = now();
         check(id != 0, "inactive driver")?;
+        report(&json!({"driver_ready_us":since,"id":id}))?;
         let attempt = Attempt {
             proof: Evidence::Tv(p),
             sig: p.sig,
@@ -383,7 +419,7 @@ fn recover(s: &Snapshot, p: &Proof, resident: Option<(&mut Guard, Trial)>) -> Re
                 if trial == Trial::Standby {
                     p.context(s, id)
                 } else {
-                    endurance::monitor(engine, p)
+                    endurance::monitor(engine, p, trial == Trial::First)
                 }
             })?;
             if trial == Trial::Standby {
@@ -424,6 +460,31 @@ fn setup_baseline() -> Result<Snapshot> {
         profile::dynamic(&s.controls, true, port)?;
     }
     Ok(s)
+}
+
+// On a fresh boot LG may regenerate the still-unselected fourth socket
+// when the model changes. Predict its exact contents from the original
+// bytes, including CTA layout and checksums. Never publish to that socket.
+const NATIVE4: &str = "35c6115a788519e03fdf75be691c61638800605c57d6c100d938b5085bf36427";
+fn disconnected_offer(old: &str, proposed: &str, level: u8) -> bool {
+    old == STOCK4 && proposed == NATIVE4 && level == 0
+}
+fn predict_empty(s: &Snapshot) -> Result<Option<String>> {
+    use crate::device::edid::{plan, Offer};
+    let index = driver_index(4)?;
+    if s.ports[3] != STOCK4 || cable(index)? != 0 {
+        return Ok(None);
+    }
+    let raw = edid_bytes(&text(&format!("/proc/lg/hdmi20/port{index}/edid"))?)?;
+    let edit = plan(4, &raw, Offer::Hd)?;
+    check(
+        edit.before == s.ports[3] && disconnected_offer(&edit.before, &edit.after, cable(index)?),
+        "unrecognized empty input profile",
+    )?;
+    Ok(Some(edit.after))
+}
+fn empty_unchanged(s: &Snapshot) -> Result<bool> {
+    Ok(s.ports[3] != NATIVE4 || s.front == "4" || cable(driver_index(4)?)? == 0)
 }
 fn release_settings(base: &Snapshot) -> Result<()> {
     let deadline = now() + 39_000_000;
@@ -512,55 +573,10 @@ pub(in crate::device) fn rehearse() -> Result<()> {
     )?;
     let g = armed_guard("--c5-rejoin-guard")?;
     g.finish("restored")?;
+    armed_guard("--c5-first-guard")?.finish("restored")?;
     armed_guard("--c5-endurance-guard")?.finish("restored")?;
     armed_guard("--c5-standby-guard")?.finish("restored")?;
     home_clean(&base)
-}
-fn wait_for_source(s: &Snapshot, after: u64) -> Result<Proof> {
-    let port = selected(s)?;
-    let mut last = None;
-    let mut cause = "no incoming DTS";
-    let mut next = now();
-    while now().saturating_sub(after) < 52_000_000 {
-        let f = Frame::read(port)?;
-        check(
-            f.owner == 0 && f.edid == s.ports[port - 1] && f.input1 == s.ports[0],
-            "offer changed",
-        )?;
-        if now() >= next {
-            check(
-                foreground()? == s.front
-                    && services()? == s.services
-                    && menu()? == s.menu
-                    && model()? == s.model,
-                "foreground or route changed",
-            )?;
-            next = now() + 1_900_000;
-        }
-        let state = (f.hdmi[2].clone(), f.hdmi[3].clone());
-        if last.as_ref() != Some(&state) {
-            report(&json!({"input":state,"at":now(),"port":port}))?;
-            last = Some(state);
-        }
-        if classify(&f).is_some() {
-            match Proof::detect(s, after) {
-                Ok(p) => {
-                    // Confirm the player is already sending the same signal
-                    // before the independent driver owner is even started.
-                    report(
-                        &json!({"candidate":p.sig.name,"slot":p.slot,"at":now(),"rejected":p.rejected}),
-                    )?;
-                    sleep(620);
-                    p.progress(s, 0, "pending")?;
-                    p.check_stopped(s)?;
-                    return Ok(p);
-                }
-                Err(e) => cause = e,
-            }
-        }
-        sleep(125)
-    }
-    Err(cause)
 }
 // Start a fresh process *after* LG's failed Start. The optional lab
 // identity can veto a different candidate, never authorize a retry.
@@ -570,7 +586,7 @@ pub(in crate::device) fn once() -> Result<()> {
     idle::health()?;
     checked_image()?;
     let s = Snapshot::capture(true)?;
-    let p = Proof::detect(&s, started.saturating_sub(18_000_000))?;
+    let p = Proof::detect(&s, first::lower_bound(0, started))?;
     check(p.rejected < started, "expected preexisting rejection")?;
     if let Some(expected) = std::env::var_os("C5_TRIAL_IDENTITY") {
         check(
@@ -584,6 +600,9 @@ pub(in crate::device) fn once() -> Result<()> {
 pub(in crate::device) fn trial(secondary: bool) -> Result<()> {
     fixture_run(secondary, Trial::Short)
 }
+pub(in crate::device) fn first_stream() -> Result<()> {
+    fixture_run(true, Trial::First)
+}
 pub(in crate::device) fn endurance() -> Result<()> {
     fixture_run(true, Trial::Endurance)
 }
@@ -595,6 +614,7 @@ fn fixture_run(secondary: bool, trial: Trial) -> Result<()> {
     let port = if secondary { 3 } else { 1 };
     let (stock, target) = fixture(port)?;
     let mut g = armed_guard(match trial {
+        Trial::First => "--c5-first-guard",
         Trial::Endurance => "--c5-endurance-guard",
         Trial::Standby => "--c5-standby-guard",
         Trial::Short => "--c5-rejoin-guard",
@@ -615,21 +635,36 @@ fn fixture_run(secondary: bool, trial: Trial) -> Result<()> {
                 && before.db == base.db,
             "setup context changed",
         )?;
+        let predicted = predict_empty(&before)?;
         profile::to_model(true)?;
         g.send("tick")?;
         let mut expected = before.clone();
         expected.model = profile::TRIAL.into();
         expected.db[1] = profile::CHANGED.into();
-        check(
-            Snapshot::capture(true)? == expected,
-            "unexpected model transition",
-        )?;
+        let readback = Snapshot::capture(true)?;
+        if predicted.as_ref() == Some(&readback.ports[3]) && empty_unchanged(&readback)? {
+            expected.ports[3].clone_from(&readback.ports[3]);
+            report(&json!({"lg_generated_empty":4,"digest":expected.ports[3]}))?;
+        }
+        if readback != expected {
+            let previous = json!(expected);
+            let observed = json!(readback);
+            let mut diff = json!({});
+            for (field, value) in previous.as_object().ok_or("snapshot shape")? {
+                if *value != observed[field] {
+                    diff[field] = json!([value, observed[field]]);
+                }
+            }
+            report(&json!({"model_transition_delta":diff}))?;
+            return Err("unexpected model transition");
+        }
         profile::publish(&base, port, stock, false, 0)?;
         sleep(2400);
         let s = Snapshot::capture(true)?;
         expected.ports[port - 1] = target.into();
         check(
             s.ports == expected.ports
+                && empty_unchanged(&s)?
                 && s.owner == 0
                 && s.absent
                 && s.services == base.services
@@ -648,11 +683,25 @@ fn fixture_run(secondary: bool, trial: Trial) -> Result<()> {
         report(
             &json!({"await_source":port,"at":after,"driver_absent":true,"edid":target,"model":s.model}),
         )?;
-        let p = wait_for_source(&s, after)?;
+        let mut next_tick = after;
+        let limit = if trial == Trial::First {
+            96_000_000
+        } else {
+            52_000_000
+        };
+        let p = first::wait(&s, after, |at| {
+            // The test harness owns both the lease and the waiting limit.
+            check(at - after < limit, "first stream lab deadline")?;
+            if at >= next_tick {
+                g.send("tick")?;
+                next_tick = at + 4_000_000;
+            }
+            Ok(())
+        })?;
         g.send("tick")?;
         if trial != Trial::Short {
             check(
-                trial == Trial::Standby || p.sig.code == 48,
+                trial != Trial::Endurance || p.sig.code == 48,
                 "need DTS core first",
             )?;
             return recover(&s, &p, Some((&mut g, trial)));

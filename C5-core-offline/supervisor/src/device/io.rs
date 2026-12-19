@@ -141,38 +141,90 @@ pub(super) fn luna(op: &str, params: Value) -> Result<Value> {
     check(v["returnValue"] == true, "LG operation declined")?;
     Ok(v)
 }
-pub(super) fn services() -> Result<Value> {
+const SERVICES: [&str; 3] = [
+    "arccontroller.service",
+    "extinput-integration.service",
+    "eim.service",
+];
+
+// Keep the old snapshot representation. Read all three generations together,
+// with explicit identities so order, a partial reply or an alias cannot bind
+// a PID to the wrong unit.
+fn generations(reply: &str) -> Result<Value> {
     let mut ret = json!({});
-    for name in [
-        "arccontroller.service",
-        "extinput-integration.service",
-        "eim.service",
-    ] {
-        let r = command(
-            "/bin/systemctl",
-            &[
-                "show",
-                "-p",
-                "MainPID",
-                "-p",
-                "ActiveEnterTimestampMonotonic",
-                name,
-            ],
-            3,
+    for block in reply.trim().split("\n\n") {
+        let field = |key: &str| {
+            let mut it = block.lines().filter_map(|line| line.strip_prefix(key));
+            let value = it.next().ok_or("missing service field")?;
+            check(it.next().is_none(), "duplicate service field")?;
+            Ok(value)
+        };
+        let name = field("Id=")?;
+        check(
+            SERVICES.contains(&name) && ret.get(name).is_none() && block.lines().count() == 3,
+            "unexpected LG service",
         )?;
-        for field in ["MainPID=", "ActiveEnterTimestampMonotonic="] {
-            check(
-                r.lines().any(|l| {
-                    l.strip_prefix(field)
-                        .and_then(|s| s.parse::<u64>().ok())
-                        .is_some_and(|n| n > 0)
-                }),
-                "inactive LG service",
-            )?;
-        }
-        ret[name] = json!(r);
+        let pid = field("MainPID=")?
+            .parse::<u32>()
+            .map_err(|_| "service PID")?;
+        let stamp = field("ActiveEnterTimestampMonotonic=")?
+            .parse::<u64>()
+            .map_err(|_| "service activation")?;
+        check(pid > 1 && stamp > 0, "inactive LG service")?;
+        ret[name] = json!(format!(
+            "MainPID={pid}\nActiveEnterTimestampMonotonic={stamp}"
+        ));
     }
+    check(
+        SERVICES.iter().all(|name| ret.get(*name).is_some()),
+        "incomplete service list",
+    )?;
     Ok(ret)
+}
+pub(super) fn services() -> Result<Value> {
+    let mut args = vec![
+        "show",
+        "-p",
+        "Id",
+        "-p",
+        "MainPID",
+        "-p",
+        "ActiveEnterTimestampMonotonic",
+    ];
+    args.extend(SERVICES);
+    generations(&command("/bin/systemctl", &args, 3)?)
+}
+
+#[test]
+fn service_generations_require_one_complete_record_per_unit() {
+    let reply = SERVICES
+        .into_iter()
+        .rev()
+        .enumerate()
+        .map(|(i, id)| {
+            format!(
+                "MainPID={}\nId={id}\nActiveEnterTimestampMonotonic=113",
+                i + 20
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let good = generations(&reply).unwrap();
+    assert_eq!(
+        good[SERVICES[2]],
+        "MainPID=20\nActiveEnterTimestampMonotonic=113"
+    );
+    for bad in [
+        reply.replace(SERVICES[1], SERVICES[0]),
+        reply.replace("PID=20", "PID=0"),
+        reply.replace("=113", "=0"),
+        reply.replace("=113", "=113\nMainPID=24"),
+        reply.replace("=113", "=113\n"),
+        reply.split_once("\n\n").unwrap().0.into(),
+        reply.replace(SERVICES[0], "unknown"),
+    ] {
+        assert!(generations(&bad).is_err());
+    }
 }
 pub(super) fn database() -> Result<[String; 2]> {
     Ok([
@@ -320,7 +372,9 @@ pub(super) fn menu() -> Result<[String; 5]> {
         "menu",
         json!({"category":"sound","keys":["soundOutput","soundOutputDigital","eArcSupport","inputAudioFormatHDMI1","inputAudioFormatHDMI3"]}),
     )?;
-    let s = &v["settings"];
+    menu_from(&v["settings"])
+}
+pub(super) fn menu_from(s: &Value) -> Result<[String; 5]> {
     Ok([
         field(s, "soundOutput")?,
         field(s, "soundOutputDigital")?,
@@ -328,6 +382,27 @@ pub(super) fn menu() -> Result<[String; 5]> {
         field(s, "inputAudioFormatHDMI3")?,
         field(s, "inputAudioFormatHDMI1")?,
     ])
+}
+
+#[test]
+fn full_menu_retains_the_same_recovery_subset() {
+    let mut v = json!({"soundOutput":"external_arc","soundOutputDigital":"passThrough","eArcSupport":"on",
+        "inputAudioFormatHDMI1":"bitstream","inputAudioFormatHDMI2":"pcm",
+        "inputAudioFormatHDMI3":"bitstream","inputAudioFormatHDMI4":"pcm"});
+    assert_eq!(menu_from(&v).unwrap(), ORDINARY);
+    for key in [
+        "soundOutput",
+        "soundOutputDigital",
+        "eArcSupport",
+        "inputAudioFormatHDMI1",
+        "inputAudioFormatHDMI3",
+    ] {
+        let old = v[key].take();
+        assert!(menu_from(&v).is_err());
+        v[key] = json!("other");
+        assert_ne!(menu_from(&v).unwrap(), ORDINARY);
+        v[key] = old;
+    }
 }
 fn field(v: &Value, k: &str) -> Result<String> {
     v[k].as_str().map(str::to_owned).ok_or("missing setting")

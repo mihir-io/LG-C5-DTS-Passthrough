@@ -6,6 +6,8 @@ The [standalone modes](STANDALONE.md) include read-only observation, an isolated
 
 The [standalone late-loading worker](DECODER-RETRY.md#standalone-recovery-on-a-running-tv) recovered DTS core and DTS-HD MA streams that LG rejected before driver insertion. It verifies the failed request, checks the HDMI transport and retries the audio route on the TV. The original [peer-assisted test](DECODER-RETRY.md#hardware-trial) remains available for comparison. The worker runs once within a bounded test. Normal supervision does not automatically start it.
 
+The [first-stream listener](FIRST-STREAM.md) waits through ordinary playback with the driver absent. Its guarded RAM trial starts with either DTS core or DTS-HD MA, then checks the other format with the same driver. The listener and the late worker share the decoder recovery path.
+
 The [resident endurance mode](ENDURANCE.md) places the late-loading retry inside the long-running engine. A single driver instance stays loaded from the first recovery through the next format change. Each format needs its own verified output and 20 minutes of steady playback.
 
 The [standby and wake test](STANDBY.md) checks whether that driver survives a normal power transition and LG starts the active HDMI stream again. It records the actual power state, driver owner, new decoder start and fresh eARC output for each format.

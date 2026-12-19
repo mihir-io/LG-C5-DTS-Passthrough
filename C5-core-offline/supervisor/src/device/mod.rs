@@ -73,6 +73,9 @@ fn selected_template<'a>(front: &str, templates: &[&'a str]) -> Result<&'a str> 
 fn receiver_on(front: &str) -> Result<(bool, Value)> {
     let s = luna("state", json!({}))?;
     let a = luna("info", json!({}))?;
+    receiver_from(front, &s, &a)
+}
+fn receiver_from(front: &str, s: &Value, a: &Value) -> Result<(bool, Value)> {
     let enhanced = match s["arcActivation"].as_str() {
         Some("ARC") => false,
         Some("eARC") => true,
@@ -383,6 +386,9 @@ pub(super) fn run(mode: &str) -> Result<()> {
         "--c5-rejoin-once" => driver::late::local::once(),
         "--c5-rejoin-trial" => driver::late::local::trial(false),
         "--c5-rejoin-secondary" => driver::late::local::trial(true),
+        "--c5-first-stream" => driver::late::local::first_stream(),
+        "--c5-first-guard" => driver::late::local::restore(driver::late::local::Trial::First),
+        "--c5-first-driver" => driver::late::local::hold(driver::late::local::Trial::First),
         "--c5-rejoin-guard" => driver::late::local::restore(driver::late::local::Trial::Short),
         "--c5-rejoin-driver" => driver::late::local::hold(driver::late::local::Trial::Short),
         "--c5-endurance" => driver::late::local::endurance(),

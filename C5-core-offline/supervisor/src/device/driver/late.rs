@@ -378,10 +378,19 @@ impl Attempt<'_> {
             Action::Refresh => (ROUTE, "2,1,0,0,1".to_owned()),
         };
         // Load-independent observations and a fresh source receipt precede each request.
-        self.check_session()?;
         let n = if matches!(a, Action::Refresh) { 5 } else { 4 };
-        let _ = mixer_read(name, n)?;
-        self.confirm(name.split_whitespace().last().ok_or("action")?)?;
+        let stage = name.split_whitespace().last().ok_or("action")?;
+        let inspect = || {
+            self.check_session()?;
+            mixer_read(name, n).map(|_| ())
+        };
+        match self.proof {
+            Evidence::Peer(_) => {
+                inspect()?;
+                self.confirm(stage)?;
+            }
+            Evidence::Tv(p) => p.confirm_during(self.base, self.id, stage, inspect)?,
+        }
         let t = now();
         let mix = mixer_read(ROUTE, 5)?;
         let c = counters()?;
@@ -420,15 +429,66 @@ impl Attempt<'_> {
         )?;
         result.map(|_| ())
     }
-    fn work(&self) -> Result<()> {
-        sleep(810);
+    // A completed load handshake includes owner, self tests, registrations
+    // and initial counters. Only the legacy peer test uses the fixed delay.
+    fn after_load(&self) -> Result<Frame> {
+        if matches!(self.proof, Evidence::Peer(_)) {
+            sleep(810);
+        }
+        self.frame()
+    }
+    // An unambiguous muted PCM fallback after Start can be recognized
+    // before the old timeout. Require two matching fallback states, plus
+    // the independent context and mixer checks immediately before cset.
+    fn fallback(&self) -> Result<Option<u64>> {
         let f = self.frame()?;
+        let c = counters()?;
+        if f.decoders[self.slot][1..4] != ["1", "1", "UNKNOWN"]
+            || f.outputs.2[3] != "PCM"
+            || c["input_starts"] != 1
+            || c["input_properties"] == 0
+            || c["gate_open"] != 1
+            || c["app_route"] != 0
+            || c["calls_matched"] != 0
+            || c["hd_status_accepts"] != 0
+        {
+            return Ok(None);
+        }
+        let state = info(self.slot, self.port())?;
+        let route = mixer_read(ROUTE, 5)?;
+        if !allowed(
+            Action::Refresh,
+            &state,
+            self.sig.code,
+            c["calls_matched"],
+            c["hd_status_accepts"],
+            &route,
+        ) {
+            return Ok(None);
+        }
+        Ok(Some(f.underflow()?))
+    }
+    fn await_route(&self) -> Result<()> {
+        let start = now();
+        if matches!(self.proof, Evidence::Tv(_)) {
+            if let Some(under) = self.fallback()? {
+                sleep(150);
+                if self.fallback()? == Some(under) {
+                    return report(&json!({"stable_fallback_us":now()-start}));
+                }
+            }
+        }
+        sleep(1250_u64.saturating_sub((now() - start) / 1000));
+        Ok(())
+    }
+    fn work(&self) -> Result<()> {
+        let f = self.after_load()?;
         report_frame("after_load", &f, self.slot, self.port())?;
         if f.decoders[self.slot][1..4] == ["0", "1", "UNKNOWN"] {
             self.perform(Action::Select)?;
             // No network dependency is needed to clean up if the second step is cancelled.
             self.perform(Action::Start)?;
-            sleep(1250);
+            self.await_route()?;
             let current = self.frame()?;
             report_frame("after_start", &current, self.slot, self.port())?;
             let c = counters()?;

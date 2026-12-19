@@ -41,10 +41,8 @@ pub(super) struct Frame {
     pub input1: String,
 }
 impl Frame {
-    pub fn read(port: usize) -> Result<Self> {
-        let begin = now();
-        let id = owner()?;
-        let hdmi = fields(
+    pub fn input() -> Result<[String; 6]> {
+        fields(
             &text("/proc/lgtv-driver/audio/hdmi")?,
             "",
             [
@@ -55,7 +53,12 @@ impl Frame {
                 "N",
                 "CTS",
             ],
-        )?;
+        )
+    }
+    pub fn read(port: usize) -> Result<Self> {
+        let begin = now();
+        let id = owner()?;
+        let hdmi = Self::input()?;
         let mut decoders = Vec::new();
         for n in 0..4 {
             let path = format!("/proc/lgtv-driver/audio/adec.p{n}");
@@ -130,8 +133,11 @@ impl Frame {
             .ok_or("underflow field")
     }
     pub fn clocked(&self) -> bool {
-        self.hdmi[..2] == ["1", "1"]
-            && self.hdmi[4..]
+        Self::has_clock(&self.hdmi)
+    }
+    pub fn has_clock(hdmi: &[String; 6]) -> bool {
+        hdmi[..2] == ["1", "1"]
+            && hdmi[4..]
                 .iter()
                 .all(|s| s.parse::<u64>().is_ok_and(|n| n > 0))
     }

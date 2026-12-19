@@ -1,4 +1,12 @@
 use super::*;
+#[test]
+fn exact_lg_transition_only_on_the_unused_socket() {
+    assert!(disconnected_offer(STOCK4, NATIVE4, 0));
+    assert!(!disconnected_offer(STOCK4, NATIVE4, 1));
+    assert!(!disconnected_offer(idle::SELECTED4, NATIVE4, 0));
+    assert!(!disconnected_offer(STOCK4, profile::NEW3, 0));
+    assert!(!disconnected_offer(STOCK4, "", 0));
+}
 pub(in crate::device::driver::late) fn release_states(f: &Frame) {
     let mut x = f.clone();
     assert_eq!(idle_state(&x, 3), None);

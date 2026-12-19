@@ -26,7 +26,7 @@ impl Continuity {
             max_gap: 0,
         }
     }
-    fn update(&mut self, at: u64, new: Link, underflow: u64) -> Result<bool> {
+    fn update(&mut self, at: u64, new: Link, underflow: u64, window: u64) -> Result<bool> {
         let gap = at.checked_sub(self.last).ok_or("reversed dwell time")?;
         check((1..=MAX_GAP).contains(&gap), "gap in monitoring")?;
         check(
@@ -43,7 +43,7 @@ impl Continuity {
         self.samples += 1;
         self.last = at;
         self.link = new;
-        Ok(at - self.start >= WINDOW)
+        Ok(at - self.start >= window)
     }
 }
 fn resources() -> Result<Value> {
@@ -80,7 +80,7 @@ fn frame_slot(e: &Engine<'_>, port: usize, f: &Frame, sig: Signal) -> Option<usi
     let slot = slot_for(f, e.base, port, e.id, sig)?;
     (f.decoders[slot][1..3] == ["1", "0"] && f.outputs.2[3] == "Pass-Through").then_some(slot)
 }
-fn dwell(e: &mut Engine<'_>, port: usize, sig: Signal, slot: usize) -> Result<()> {
+fn dwell(e: &mut Engine<'_>, port: usize, sig: Signal, slot: usize, window: u64) -> Result<()> {
     session(e.base, port, e.id)?;
     let stats = e.stats()?;
     let n = stats["hd_status_accepts"];
@@ -124,7 +124,7 @@ fn dwell(e: &mut Engine<'_>, port: usize, sig: Signal, slot: usize) -> Result<()
             )?;
             return Err("stream or driver changed");
         }
-        let done = run.update(at, Link::read(port)?, f.underflow()?)?;
+        let done = run.update(at, Link::read(port)?, f.underflow()?, window)?;
         if at >= next_context || done {
             session(e.base, port, e.id)?;
             idle::health()?;
@@ -155,10 +155,9 @@ fn dwell(e: &mut Engine<'_>, port: usize, sig: Signal, slot: usize) -> Result<()
     }
 }
 
-fn next_hd(e: &mut Engine<'_>, port: usize) -> Result<usize> {
+fn next_format(e: &mut Engine<'_>, port: usize, sig: Signal) -> Result<usize> {
     let start = now();
     let old = e.stats()?;
-    let sig = signal(true);
     let mut last = None;
     let mut ready = None;
     while now() - start < 28_000_000 {
@@ -203,14 +202,16 @@ fn next_hd(e: &mut Engine<'_>, port: usize) -> Result<usize> {
         e.beat()?;
         sleep(140)
     }
-    Err("no resident HD acquisition")
+    Err("no resident acquisition")
 }
 
-pub(super) fn monitor(e: &mut Engine<'_>, p: &Proof) -> Result<()> {
+pub(super) fn monitor(e: &mut Engine<'_>, p: &Proof, short: bool) -> Result<()> {
     let port = p.port;
-    dwell(e, port, p.sig, p.slot)?;
-    let slot = next_hd(e, port)?;
-    dwell(e, port, signal(true), slot)?;
+    let window = if short { 6_000_000 } else { WINDOW };
+    let other = signal(p.sig.code == 48);
+    dwell(e, port, p.sig, p.slot, window)?;
+    let slot = next_format(e, port, other)?;
+    dwell(e, port, other, slot, window)?;
     let start = now();
     while now() - start < 14_000_000 {
         let f = Frame::read(port)?;
@@ -246,7 +247,7 @@ mod tests {
             let mut run = Continuity::begin(t, link(1), 7);
             for i in 1..=1200 {
                 t += 1_000_000;
-                assert_eq!(run.update(t, link(i + 1), 7), Ok(i == 1200));
+                assert_eq!(run.update(t, link(i + 1), 7, WINDOW), Ok(i == 1200));
             }
             t += 10_000_000;
         }
@@ -277,7 +278,7 @@ mod tests {
             (300_000, link(3), 9),
         ] {
             let mut run = Continuity::begin(100, link(2), 8);
-            assert!(run.update(t, x, u).is_err());
+            assert!(run.update(t, x, u, WINDOW).is_err());
             assert_eq!(run.samples, 1);
         }
     }

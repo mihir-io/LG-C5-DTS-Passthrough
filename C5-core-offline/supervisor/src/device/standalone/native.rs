@@ -40,13 +40,17 @@ fn active(v: &View) -> Option<&Port> {
 
 // Reuse the observer's physical socket, receiver, actual offer and input
 // policy. Other inputs may legitimately still be waiting for LG.
-pub(in crate::device) fn recovery_route(port: usize, digest: &str, id: u64) -> Result<()> {
-    let v = observe()?;
+pub(in crate::device) fn recovery_route(port: usize, base: &Snapshot, id: u64) -> Result<()> {
+    let digest = base
+        .ports
+        .get(port.checked_sub(1).ok_or("socket")?)
+        .ok_or("socket")?;
+    let v = observe_for(Some(base))?;
     check(
         v.driver == id
             && v.transport
             && eligible(&v)
-            && active(&v).is_some_and(|p| p.number == port && p.digest == digest),
+            && active(&v).is_some_and(|p| p.number == port && &p.digest == digest),
         "no matching active eARC offer",
     )
 }
