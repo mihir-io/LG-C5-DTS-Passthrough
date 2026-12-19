@@ -1,5 +1,7 @@
 # Standby and wake on the C5
 
+**Two different wake paths have been measured.** The original tests below kept the driver loaded. The later [automatic shutdown and wake trials](LAUNCHER.md#automatic-shutdown-and-wake) deliberately retired the driver and gave a new owner a chance to recover the continuing stream. The C5 confirmed core 6.655 s after Active and MA 6.296 s after Active in those trials. Both paths used LG Active Standby. A real kernel suspend and an overnight fresh boot have different recovery requirements.
+
 This test asks whether an HDMI source that keeps transmitting can regain DTS over eARC after an ordinary standby cycle. The test starts with a verified output, lets LG handle the power transition and requires new output evidence after the TV begins waking. The supervisor and audio module run in RAM. There is no boot job.
 
 ## What counts as a pass

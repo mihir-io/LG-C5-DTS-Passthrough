@@ -1,6 +1,6 @@
 # Rust launcher and independent boot guard
 
-**Development implementation for the C5 on 33.31.69.** Both launcher policies passed [recurring startup after a clean stop](#recurring-startup-after-a-clean-stop) and earlier [one-use startup trials](#one-use-launcher-on-the-actual-c5). The startup package was removed after testing. Automatic shutdown handling remains unverified.
+**Development implementation for the C5 on 33.31.69.** Both launcher policies passed [automatic shutdown and wake in Active Standby](#automatic-shutdown-and-wake), [recurring startup after a clean stop](#recurring-startup-after-a-clean-stop) and earlier [one-use startup trials](#one-use-launcher-on-the-actual-c5). The startup package was removed after testing. A permanent installation and shutdown through a full power cycle remain unverified.
 
 ## Event-based startup under evaluation
 
@@ -78,13 +78,53 @@ The [lab entry](examples/trial/entry.rs) advances a single checked job from the 
 
 The test compared file identities and digests across the boundary. The same receipt moved from armed to spent on claim and back to armed after verified clean removal. The second boot claimed it again. Disable then left it spent, restored `TrueHD` and prevented another ordinary launcher invocation from touching the driver. Retirement removed the disabled record. The two policies were tested separately with a new setup for each.
 
-This verifies the explicit Stop path. A remote-control shutdown may stop LG audio services before the owner can confirm quiet removal. An interrupted owner cannot renew a spent receipt. An automatic shutdown test should establish when the owner receives the shutdown signal and whether it completes release before the audio graph disappears.
+These two-boot runs verify the explicit Stop path. The [next trials](#automatic-shutdown-and-wake) let the owner recognize the power transition independently.
 
 ### Build and rollback
 
 The lab ARMv7 binary with `boot-lab,event-startup` had SHA-256 `a5da363de7475b067b19e451956988a94403e30d3d03dec5abf3cb8dd0abbd16`. Clippy passed. The lab suites passed 163 native and 161 emulated ARM unit tests plus the example tests. Both builds and the TV reproduced 2,249 decisions from 19 playback recordings. The builder runs rejected all 34 injected faults.
 
 After removal a stock restart cleared the active source's cached offer. HDMI 1 required one selection to return to its initial profile. All four EDIDs, both configuration files, the menu cache and Homebrew startup script then matched the initial hashes. The HDMI 3 source independently read its original EDID. Stereo PCM passed at 48 kHz. No startup entry, package, receipt, supervisor, test report or kernel module remained.
+
+## Automatic shutdown and wake
+
+On HDMI 3 with eARC, Pass Through, bitstream input and Quick Start+ off, the C5 removed the driver during Active Standby and recovered the same continuously transmitted stream after wake. LG's power service accepted a power-off request with reason `remoteKey`. Network wake followed about 16 seconds later. The power log shows roughly 18.8 seconds between Active Standby and Active. There was no Stop request, playback restart, input switch or HDMI service restart across either sleep interval.
+
+| Mode and silent source | Driver before → after | Standby to renewed permission | New LG rejection to eARC | Active to eARC |
+| --- | --- | ---: | ---: | ---: |
+| Power-on, DTS core | 34275 → 34410 | 5.875 s | 9.429 s | 6.655 s |
+| First-stream, DTS-HD MA | 34438 → 34753 | 5.890 s | 8.984 s | 6.296 s |
+
+Both traces show a clean gate restoration, unload, renewal, a fresh owner, one new Start and one accepted output event. Core reached event 5 at 48 kHz and MA reached event 7 at 192 kHz. The underflow counters moved during transitions and were unchanged across the two post-wake observations. No DSP reset occurred. First-stream also waited through stereo PCM without loading. The measurements stop at the C5 output callback. The source was silent and acoustic delay is unknown.
+
+### Where the wake time went
+
+| Interval in the MA trial | First request while awake | Same source on wake |
+| --- | ---: | ---: |
+| LG rejection to launcher wake readiness | Already listening | 3.203 s |
+| Ready to controller candidate, measured from rejection when awake | 0.851 s | 1.608 s |
+| Candidate to driver active | 3.231 s | 2.644 s |
+| Driver active to eARC callback | 1.544 s | 1.529 s |
+| **Rejection to eARC callback** | **5.626 s** | **8.984 s** |
+
+The wake rejection occurred at 110.758 s, while LG was still resuming. The power service reported Active at 113.447 s. The controller saw a healthy route at 113.961 s, selected the candidate at 115.568 s and saw a new driver at 118.213 s. The callback followed at 119.742 s. The first two observations overlap between processes. The earlier 4.49 s RAM listener measurement also started at rejection on an awake TV. These are individual trials. They cannot show how much of the difference comes from scheduling, staging or the added checks.
+
+### When renewal is safe
+
+1. The [standby monitor](src/device/driver/late/local/startup/shutdown.rs) runs for recurring `event-startup` after activation. It requires completed Active Standby with no transition in progress, at least one bound HDMI slot, every open decoder stopped and muted, a muted return path and a quiet optical output. An unused peer must have the entire closed and unbound signature. The HDMI clock can remain live.
+2. The hardware and driver counters must stay unchanged for at least 2.1 s. A missing sample, changed identity, wake transition or sampling gap over 2 s restarts the check. The owner checks again immediately before retirement. It verifies the original gate words, module absence and audio health after removal.
+3. The [controller and owner](src/device/launcher.rs) acknowledge release. Only the owner can renew the recurring permission. It checks the current request again, and its [state transition](src/device/launcher/state.rs) does not create a Stop file. Loss of the acknowledgement before renewal leaves the receipt spent. The controller waits for a healthy Active state before staging another owner.
+4. For an unchanged HDMI mode, the final controller keeps a RAM checkpoint of the verified request, residence time and confirmed release. The next ticket must match the service generation, HDMI mode, reader, port, slot, codec and previous failed Start. A main-thread Stop must fall between residence and release. A new request and failed Start on the expected slot must follow release. A new HDMI mode can qualify independently. No handoff data is saved to flash or passed to the new owner as an instruction.
+
+### Why early runs failed
+
+The initial monitor required mute on a decoder LG had never opened. The owner kept the existing driver, so that run did not demonstrate retirement. The next build unloaded successfully but declined the retry when it saw idle PCM reports between Stop and removal. The subsequent core run passed. MA repeated the stopped-slot report three times, defeating a parser that expected one fixed sequence. The final build recovered with all three reports present. The [reader](src/device/driver/late/local/continuity.rs) treats recognized idle reports as observations, in any order or count. They cannot prove removal. Missing required events, inconsistent counters or a changed request still block recovery.
+
+**Evidence boundary.** The core pass used ARM binary `a87dd3478cfe1c196bc14842e6321383354f96b0ed6c32fe8ec22b9ee6c3f4de`. The MA pass used `ec448d2217e512d90aa19b5171d0c1d56135ef24cd4d2def4b0a0581442d7cd1` with the RAM checkpoint and duplicate handling. The latter ran the core trace in unit tests. A second hardware core run on that exact build is outstanding. The final lab build passed 168 native and 166 emulated ARM unit tests, the example suites and Clippy. Native, ARM and TV runs matched all 2,249 playback decisions across 19 recordings. Both builder targets rejected the 34 fault cases. Playback replay is separate from the new shutdown tests.
+
+**Remaining dependencies.** The supervisor reads live power, clocks, decoder state, counters and service identities. It still needs kernel history for the original LG rejection, later request identity, driver audit, restoration and output corroboration. The final checkpoint cannot establish continuity after process loss. A full shutdown needs a fresh launcher invocation and valid permission. A recorded kernel suspend blocks event-based late recovery for that boot, even for a later request. This requires separate qualification. The tests did not install a permanent job or interrupt a write.
+
+**Final stock check.** After Disable, retirement and package removal the stock C5 rebooted. Selecting HDMI 1 once refreshed its cached offer. HDMI 3 then delivered 48 kHz stereo PCM. The four EDIDs, two configuration files, menu cache and Homebrew startup script matched baseline. The source independently read its original EDID. The launcher, driver, test reports, permission and startup entry were absent, `TrueHD` was restored and Quick Start+ remained off.
 
 ## What starts
 
@@ -122,9 +162,9 @@ The [state code](src/device/launcher/state.rs) uses owner-only regular files, di
 | Disable request | Veto activation and renewal. After safe release, verify the original setting before retiring the receipt. |
 | Invalid, stale or conflicting records | Refuse activation and avoid guessing ownership of configuration. Preserve evidence for review. |
 
-With `once`, even success consumes the permission. With `recurring`, only an intentional stop followed by verified clean removal can renew a consumed permission. An unclean exit, timeout, unexplained loss of ownership or a disable request cannot renew it. A stop before the first attempt leaves the unspent permission intact. Regular polling and codec changes perform no state writes. Consuming and renewing a permission changes filesystem metadata.
+With `once`, even success consumes the permission. With `recurring`, renewal requires verified clean removal after an intentional Stop or the [acknowledged standby handoff](#automatic-shutdown-and-wake). An unclean exit, timeout, unexplained loss of ownership or a disable request cannot renew it. A stop before the first attempt leaves the unspent permission intact. Regular polling and codec changes perform no state writes. Consuming and renewing a permission changes filesystem metadata.
 
-The first integration must establish when webOS can request clean shutdown while a quiet graph is still observable. If it kills the service without that handoff, the next fresh launch stays off after a prior load. The control path cannot unfreeze the kernel, promise a particular filesystem result after physical power loss or restore the original EDID before a source reads it. A still-active snapshot could also preserve live execution. No assumption depends on a unique boot ID.
+If a full shutdown kills the service before renewal, the next fresh launch stays off after a prior load. The control path cannot unfreeze the kernel, promise a particular filesystem result after physical power loss or restore the original EDID before a source reads it. A still-active snapshot could also preserve live execution. No assumption depends on a unique boot ID.
 
 ## Audio already playing at startup with the earlier timing policy
 

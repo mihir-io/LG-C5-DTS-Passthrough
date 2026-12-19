@@ -172,6 +172,7 @@ pub(super) trait Backend {
         work: impl FnOnce(u64) -> Result<()>,
     ) -> Result<()>;
     fn healthy(&self, id: u64) -> Result<()>;
+    fn standby_ready(&self, id: u64) -> bool;
     fn can_release(&self, id: u64) -> bool;
     fn released(&self) -> Result<()>;
 }
@@ -236,6 +237,7 @@ fn owner_loop<B: Backend>(locked: Locked, b: &B, pipe: &mut impl Wire) -> Result
         check(pipe.read(9)? == "confirmed", "no activation confirmation")?;
         b.verify(&candidate)?;
         authorized()?;
+        let mut parked = false;
         b.run(&candidate, &evidence, |id| {
             check(id != 0, "missing owner")?;
             b.healthy(id)?;
@@ -244,7 +246,12 @@ fn owner_loop<B: Backend>(locked: Locked, b: &B, pipe: &mut impl Wire) -> Result
             loop {
                 check(pipe.read(25)? == "tick", "unexpected resident request")?;
                 b.healthy(id)?;
-                if disk(lease.request())? != Request::Run {
+                let request = disk(lease.request())?;
+                if c.cycle == Cycle::Recurring && b.standby_ready(id) {
+                    parked = request == Request::Run;
+                    break;
+                }
+                if request != Request::Run {
                     // Stay supervised through a movie. A quiet candidate
                     // still has to pass the driver's full retirement check.
                     if b.can_release(id) {
@@ -258,6 +265,16 @@ fn owner_loop<B: Backend>(locked: Locked, b: &B, pipe: &mut impl Wire) -> Result
             Ok(())
         })?;
         b.released()?;
+        if parked && disk(lease.request())? == Request::Run {
+            pipe.send("standby-released")?;
+            check(pipe.read(6)? == "ack-standby", "standby acknowledgement")?;
+            if disk(lease.request())? == Request::Run {
+                disk(lease.standby_exit())?;
+                #[cfg(feature = "boot-lab")]
+                eprintln!("standby renewed {}", now());
+                return pipe.send("parked");
+            }
+        }
         disk(lease.clean_exit())?;
         return pipe.send("stopped");
     }
@@ -309,26 +326,54 @@ fn startup_pair(
 }
 
 fn supervise() -> Result<()> {
-    let locked = disk(store()?.lock())?;
-    let Some(config) = disk(locked.ready())? else {
-        disk(locked.reconcile(restore_model))?;
-        if disk(locked.request())? == Request::Stop {
-            disk(locked.stopped_unloaded())?;
+    let mut wake = None;
+    loop {
+        let locked = disk(store()?.lock())?;
+        let Some(config) = disk(locked.ready())? else {
+            disk(locked.reconcile(restore_model))?;
+            if disk(locked.request())? == Request::Stop {
+                disk(locked.stopped_unloaded())?;
+            }
+            return Ok(());
+        };
+        if let Some((previous, _)) = wake {
+            check(config == previous, "changed standby configuration")?;
+            // Hold the installation lock while asleep. A disable or stop
+            // still works. Never start another owner on a transition.
+            while disk(locked.request())? == Request::Run && !startup::awake_for_launch() {
+                sleep(900);
+            }
+            if disk(locked.ready())? != Some(config) {
+                continue;
+            }
+            #[cfg(feature = "boot-lab")]
+            eprintln!("wake ready {} {}", now(), config.policy.name());
         }
-        return Ok(());
-    };
+        let checkpoint = wake.map(|(_, state)| state).unwrap_or_default();
+        let Some(parked) = session(locked, config, checkpoint)? else {
+            return Ok(());
+        };
+        wake = Some((config, parked));
+    }
+}
+
+fn session(locked: Locked, config: Config, wake: startup::Wake) -> Result<Option<startup::Wake>> {
+    fn finished(g: Guard) -> Result<Option<startup::Wake>> {
+        g.join_exit()?;
+        Ok(None)
+    }
     // The child independently acquires the lock and revalidates the
     // receipt and the staged image. No decision crosses this handoff.
     let (_stage, mut g, tv) = startup_pair(locked, Guard::start_owner_pending)?;
     // Sample once while the owner verifies the staged files. The sample is
     // read-only. No ticket goes out before readiness and policy agreement.
-    let mut listener = startup::Listener::new(config.policy);
+    let mut listener = startup::Listener::since(config.policy, wake);
     let mut initial = listener.sample(&tv)?;
     g.expect("ready", 9500)?;
     g.send("begin")?;
     let mode = g.reply(3000)?;
     if mode == "skipped" {
-        return g.join_exit();
+        return finished(g);
     }
     check(Policy::parse(&mode)? == config.policy, "policy changed")?;
     let mut next = 0;
@@ -336,7 +381,7 @@ fn supervise() -> Result<()> {
         if now() >= next {
             g.send("tick")?;
             match g.reply(12_000)?.as_str() {
-                "stopped" => return g.join_exit(),
+                "stopped" => return finished(g),
                 "listening" => next = now() + 1_000_000,
                 _ => return Err("unexpected launcher state"),
             }
@@ -355,7 +400,7 @@ fn supervise() -> Result<()> {
         candidate.describe("controller");
         g.send(&format!("check {}", startup::Tv::ticket(&candidate)?))?;
         match g.reply(22_000)?.as_str() {
-            "stopped" => return g.join_exit(),
+            "stopped" => return finished(g),
             "changed" => {
                 sleep(250);
                 continue;
@@ -374,12 +419,25 @@ fn supervise() -> Result<()> {
         #[cfg(feature = "boot-lab")]
         eprintln!("active {} {id}", now());
         startup::resume(&tv, &candidate, id)?;
+        let resident = now();
         #[cfg(feature = "boot-lab")]
         candidate.describe("resident");
         loop {
             g.send("tick")?;
             match g.reply(20_000)?.as_str() {
-                "stopped" => return g.join_exit(),
+                "stopped" => return finished(g),
+                "standby-released" if config.cycle == Cycle::Recurring => {
+                    let floor = now();
+                    g.send("ack-standby")?;
+                    match g.reply(8500)?.as_str() {
+                        "parked" => {
+                            g.join_exit()?;
+                            return Ok(Some(startup::Wake::parked(&candidate, resident, floor)));
+                        }
+                        "stopped" => return finished(g),
+                        _ => return Err("unexpected standby handoff"),
+                    }
+                }
                 "resident" | "draining" => sleep(1000),
                 _ => return Err("resident owner lost"),
             }

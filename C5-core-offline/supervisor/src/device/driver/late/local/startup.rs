@@ -5,11 +5,13 @@ use super::*;
 use crate::device::launcher::{Backend, Policy};
 use std::cell::Cell;
 mod opening;
+mod shutdown;
 use opening::Opening;
 
 pub(in crate::device) struct Tv {
     opening: Cell<Option<Opening>>,
     prepared: Cell<Option<(Policy, u64, Box<Rejected>)>>,
+    shutdown: shutdown::Monitor,
 }
 
 impl Tv {
@@ -17,6 +19,7 @@ impl Tv {
         Self {
             opening: Cell::new(None),
             prepared: Cell::new(None),
+            shutdown: shutdown::Monitor::default(),
         }
     }
     // Each process makes its own observation before expensive image checks.
@@ -125,6 +128,20 @@ enum Kind {
 }
 pub(in crate::device) struct Candidate(Kind);
 
+// This stays in the controller. The replacement owner still derives
+// every field of the ticket independently from its own observations.
+#[derive(Clone, Copy, Default)]
+pub(in crate::device) struct Wake(continuity::Checkpoint);
+impl Wake {
+    pub(in crate::device) fn parked(c: &Candidate, resident: u64, released: u64) -> Self {
+        let verified = match &c.0 {
+            Kind::Stream(r) => r.proof.request.map(|request| (request, resident)),
+            Kind::Quiet(_) => None,
+        };
+        Self(continuity::Checkpoint { released, verified })
+    }
+}
+
 #[cfg(feature = "boot-lab")]
 impl Candidate {
     pub(in crate::device) fn describe(&self, phase: &str) {
@@ -146,6 +163,9 @@ fn active() -> Result<()> {
         state["state"] == "Active" && state.get("processing").is_none(),
         "power transition",
     )
+}
+pub(in crate::device) fn awake_for_launch() -> bool {
+    active().is_ok() && idle::health().is_ok()
 }
 fn preconditions() -> Result<()> {
     active()?;
@@ -193,16 +213,22 @@ fn identify(policy: Policy, after: u64, opening: Option<Opening>) -> Result<Cand
 
 pub(in crate::device) struct Listener {
     policy: Policy,
+    wake: Wake,
     window: first::Window,
     next: u64,
     previous: Option<(String, Value)>,
 }
 
 impl Listener {
+    #[cfg(any(test, feature = "boot-lab"))]
     pub(in crate::device) fn new(policy: Policy) -> Self {
+        Self::since(policy, Wake::default())
+    }
+    pub(in crate::device) fn since(policy: Policy, wake: Wake) -> Self {
         Self {
             policy,
-            window: first::Window::new(0),
+            wake,
+            window: first::Window::new(wake.0.released),
             next: 0,
             previous: None,
         }
@@ -279,6 +305,9 @@ impl Listener {
         match (&c.0, hint) {
             (Kind::Stream(r), Some(code))
                 if r.proof.sig.code == code
+                    && r.proof
+                        .request
+                        .is_none_or(|req| self.wake.0.permits(req, floor))
                     && self.previous.as_ref().is_some_and(|(f, s)| {
                         *f == r.snapshot.front && *s == r.snapshot.services
                     }) => {}
@@ -388,7 +417,14 @@ impl Backend for Tv {
                 }
                 work(id)
             },
-            quiet_release,
+            |id| {
+                if self.shutdown.ready() {
+                    self.healthy(id)?;
+                    idle::health()?;
+                    return self.shutdown.confirm(id);
+                }
+                quiet_release(id)
+            },
         )
     }
     fn healthy(&self, id: u64) -> Result<()> {
@@ -411,6 +447,9 @@ impl Backend for Tv {
                 && owner()? == id,
             "resident audio health",
         )
+    }
+    fn standby_ready(&self, id: u64) -> bool {
+        cfg!(feature = "event-startup") && self.shutdown.observe(id)
     }
     fn can_release(&self, id: u64) -> bool {
         active().is_ok() && read_quiet(id).is_ok()

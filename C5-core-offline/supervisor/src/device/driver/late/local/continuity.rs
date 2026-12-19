@@ -16,6 +16,50 @@ pub(super) struct Request {
     pub(super) failed: u64,
     // Part of the independently reconstructed ticket, never a launch hint.
     pub(super) pcm_stop: Option<u64>,
+    // A resumed stream must supply a new decoder request after a
+    // matching Stop and verified removal. Never reuse a prior failure.
+    resumed: Option<Restart>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+struct Restart {
+    previous_failure: u64,
+    stop: u64,
+    requested: u64,
+}
+
+// The parser alone can never authorize reusing the HDMI mode. Only the
+// controller that finished playback verification and received the owner's
+// successful retirement acknowledgement can carry this across standby.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Checkpoint {
+    pub(super) released: u64,
+    pub(super) verified: Option<(Request, u64)>,
+}
+impl Checkpoint {
+    pub(super) fn permits(self, current: Request, boundary: u64) -> bool {
+        let Some(restart) = current.resumed else {
+            return current.mode > boundary.max(self.released);
+        };
+        let Some((prior, resident)) = self.verified else {
+            return false;
+        };
+        boundary == self.released
+            && prior.pid == current.pid
+            && prior.started == current.started
+            && prior.input == current.input
+            && prior.slot == current.slot
+            && prior.code == current.code
+            && prior.mode == current.mode
+            && prior.reader == current.reader
+            && prior.failed == restart.previous_failure
+            && prior.failed < resident
+            && resident < restart.stop
+            && restart.stop < self.released
+            && self.released < restart.requested
+            && restart.requested < current.codec
+            && current.codec < current.failed
+    }
 }
 
 pub(super) fn capture(
@@ -44,6 +88,72 @@ enum State {
     Mode(u64, u32),
     Codec(u64, u32, u64, u32),
     Failed(Request),
+    Accepted(Request, u64),
+    Stopped(Request, u64),
+    Restored(Request, u64, u64),
+    Unloaded(Request, u64, u64),
+    Resuming(Request, u64, u64, u32),
+    Retry(Request),
+}
+
+// During Active Standby the same HDMI mode can span two independent
+// decoder starts. Only the original accepted output, followed by LG
+// stopping that slot and this driver's restoration pair, can carry the
+// mode across a Stop. Nothing in this sequence authorizes a retry alone.
+fn route_event(state: State, event: &str, t: u64) -> State {
+    match state {
+        State::Failed(r)
+            if t > r.failed
+                && event.starts_with("hd status codec=")
+                && event.starts_with(&format!(
+                    "hd status codec={} output-type=3 matched=1 ",
+                    if r.code == 48 { 5 } else { 7 }
+                ))
+                && event.contains(&format!("adec{}-codec={} started=1 ", r.slot, r.code))
+                && event.ends_with(&format!("decoder={}: accepted", r.slot)) =>
+        {
+            State::Accepted(r, t)
+        }
+        // Driver diagnostics can repeat and arrive in either order.
+        // These are only observations of the stopped slot. They never
+        // advance the state or substitute for actual removal.
+        State::Stopped(r, stop)
+            if t > stop
+                && ((event.starts_with(&format!("pass nomatch index={} ", r.slot))
+                    && event.contains(&format!(
+                        " adec{}-codec={} open=1 started=0 ",
+                        r.slot, r.code
+                    )))
+                    || (event.starts_with("hd status codec=0 output-type=3 matched=-1 ")
+                        && event.matches(" started=0 ").count() == 2
+                        && event.contains(&format!(
+                            " adec{}-codec={} started=0 ",
+                            r.slot, r.code
+                        ))
+                        && event.ends_with("decoder=-1: stock"))
+                    || (event.starts_with("hd name codec=0 ")
+                        && event.ends_with("matched=-1: stock"))) =>
+        {
+            state
+        }
+        State::Stopped(r, stop)
+            if t > stop && event.starts_with("DTS gate restored result=0 words now ") =>
+        {
+            State::Restored(r, stop, t)
+        }
+        State::Restored(r, stop, restored) if t > restored && event == "unloaded" => {
+            State::Unloaded(r, stop, t)
+        }
+        State::Stopped(..)
+        | State::Restored(..)
+        | State::Unloaded(..)
+        | State::Resuming(..)
+        | State::Retry(..) => State::Empty,
+        State::Accepted(..) if event == "unloaded" || event.starts_with("hd status codec=") => {
+            State::Empty
+        }
+        _ => state,
+    }
 }
 
 // LG can leave the pipeline flag set when it replaces PCM with HD audio.
@@ -208,6 +318,15 @@ fn parse(
             continue;
         }
         let time = crate::output::stamp(row);
+        if let Some((_, event)) = row.split_once("earc_route: ") {
+            let t = time?;
+            if t > end {
+                return None;
+            }
+            state = route_event(state, event.trim(), t);
+            history = true;
+            continue;
+        }
         if !row.contains("alsa_decoder_") {
             history |= time.is_some_and(|t| t < end);
             continue;
@@ -227,7 +346,7 @@ fn parse(
             return None;
         }
         last = t;
-        if t <= after.max(started) {
+        if t <= started {
             history = true;
             continue;
         }
@@ -244,9 +363,40 @@ fn parse(
             }
             "codec" if row.ends_with(&unsupported) => match state {
                 State::Mode(mode, reader) if mode < t => State::Codec(mode, reader, t, task),
+                State::Resuming(mut r, stop, at, thread) if thread == task && at < t => {
+                    r.resumed = Some(Restart {
+                        previous_failure: r.failed,
+                        stop,
+                        requested: at,
+                    });
+                    r.codec = t;
+                    r.decoder = task;
+                    State::Retry(r)
+                }
                 _ => State::Empty,
             },
+            "stop"
+                if task == pid && row.ends_with(&format!(": alsa_decoder_stop index {slot} .")) =>
+            {
+                match state {
+                    State::Accepted(r, accepted) if t > accepted => State::Stopped(r, t),
+                    _ => State::Empty,
+                }
+            }
+            "drcmode"
+                if matches!(state, State::Unloaded(..))
+                    && row.contains(&format!("index {slot} ")) =>
+            {
+                match state {
+                    State::Unloaded(r, stop, at) if t > at => State::Resuming(r, stop, t, task),
+                    _ => State::Empty,
+                }
+            }
             "start" if row.ends_with(&failed) => match state {
+                State::Retry(mut r) if r.decoder == task && t > r.codec => {
+                    r.failed = t;
+                    State::Failed(r)
+                }
                 State::Codec(mode, reader, codec, decoder) if decoder == task && codec < t => {
                     State::Failed(Request {
                         pid,
@@ -260,6 +410,7 @@ fn parse(
                         decoder,
                         failed: t,
                         pcm_stop: None,
+                        resumed: None,
                     })
                 }
                 _ => State::Empty,
@@ -274,7 +425,10 @@ fn parse(
         };
         history = true;
     }
-    if let State::Failed(mut request) = state {
+    if let State::Failed(mut request) | State::Accepted(mut request, _) = state {
+        if request.resumed.map_or(request.mode, |r| r.requested) <= after {
+            return None;
+        }
         if request.code == 51 {
             request.pcm_stop = previous_pcm(log, &request);
         }
@@ -312,6 +466,152 @@ mod tests {
     }
     fn core(log: &str, after: u64, at: u64) -> Option<Request> {
         parse(log, after, at, &service(), 3, 1, 48)
+    }
+    #[test]
+    fn active_standby_drains_the_stopped_slot_before_restoring_the_gate() {
+        let events = "[   53.054572] earc_route: hd status codec=5 output-type=3 matched=1 adec0-codec=0 started=0 adec1-codec=48 started=1 decoder=1: accepted
+[   53.055342] earc_route: hd name codec=5 entries=6 matched=1: stock
+[   71.905829] alsadec INF (03172:03172) alsa_decoder_stop 2474: alsa_decoder_stop index 1 .
+[   71.915388] earc_route: pass nomatch index=1 desc=1 mask=0x20 adec1-codec=48 open=1 started=0 codec-arg=0 bypass-arg=0
+[   71.927783] earc_route: hd status codec=0 output-type=3 matched=-1 adec0-codec=0 started=0 adec1-codec=48 started=0 decoder=-1: stock
+[   71.928584] earc_route: hd name codec=0 entries=6 matched=-1: stock
+[   77.317991] earc_route: DTS gate restored result=0 words now original
+[   77.365969] earc_route: unloaded
+[   87.897009] alsadec INF (02214:02214) alsa_decoder_dolby_ottmode 4518: same dolby ottmode bOTTEnable 0, ATMOSLockingEnable 0 .
+[   87.957603] alsadec INF (03172:03386) alsa_decoder_drcmode 3361: alsa_decoder_drcmode index 1 dolby_drcmode 0 (LINE) .
+[   87.957655] alsadec ERR (03172:03386) alsa_decoder_codec 1910: codec 48 (DTS) is not suppported
+[   87.957683] alsadec ERR (03172:03386) alsa_decoder_start 2223: audio decoder codec is not setted, index 1 .";
+        let read = |s: &str| core(&format!("{CORE}\n{s}"), 77_432_052, 95_000_000);
+        let req = read(events).unwrap();
+        assert_eq!(req.failed, 87_957_683);
+        assert_eq!(req.resumed.unwrap().requested, 87_957_603);
+        let prior = core(CORE, 0, 43_000_000).unwrap();
+        let released = 77_432_052;
+        let checkpoint = Checkpoint {
+            released,
+            verified: Some((prior, 55_265_027)),
+        };
+        assert!(checkpoint.permits(req, released));
+        assert!(!Checkpoint::default().permits(req, 0));
+        assert!(!checkpoint.permits(req, released + 1));
+        assert!(!checkpoint.permits(prior, released));
+        for i in [vec![], vec![5, 4, 3], vec![3, 4, 3, 3, 5], vec![3, 3, 3, 3]] {
+            let lines: Vec<_> = events.lines().collect();
+            let repeated = i.into_iter().map(|n: usize| lines[n]).collect::<Vec<_>>();
+            let sample = format!(
+                "{}\n{}\n{}",
+                lines[..3].join("\n"),
+                repeated.join("\n"),
+                lines[6..].join("\n")
+            );
+            assert_eq!(read(&sample), Some(req));
+        }
+        for bad in [
+            events.replace("nomatch index=1", "nomatch index=0"),
+            events.replace("open=1 started=0", "open=1 started=1"),
+            events.replace("codec=48 started=0", "codec=51 started=0"),
+            events.replace("hd name codec=0", "hd name codec=7"),
+            events.replace("71.927783", "71.905829"),
+            events.replace("adec0-codec=0 started=0", "adec0-codec=0 started=1"),
+            events.replace("earc_route: hd status codec=0", "earc_route: unrelated"),
+            events.replace(
+                "earc_route: hd name codec=0",
+                "alsadec INF (03172:03172) alsa_decoder_close",
+            ),
+        ] {
+            assert!(read(&bad).is_none(), "{bad}");
+        }
+    }
+    #[test]
+    fn same_format_on_wake_needs_a_verified_stop_and_fresh_rejection() {
+        let events = "[   23.758664] earc_route: hd status codec=7 output-type=3 matched=1 adec0-codec=0 started=0 adec1-codec=51 started=1 decoder=1: accepted
+[   63.982648] alsadec INF (03172:03172) alsa_decoder_stop 2474: alsa_decoder_stop index 1 .
+[   68.154499] earc_route: DTS gate restored result=0 words now original
+[   68.202487] earc_route: unloaded
+[   79.995928] alsadec INF (03172:03382) alsa_decoder_drcmode 3361: alsa_decoder_drcmode index 1 dolby_drcmode 0 (LINE) .
+[   79.996795] alsadec ERR (03172:03382) alsa_decoder_codec 1910: codec 51 (DTS_HD) is not suppported
+[   79.996857] alsadec ERR (03172:03382) alsa_decoder_start 2223: audio decoder codec is not setted, index 1 .";
+        let read = |s: &str, after| {
+            parse(
+                &format!("{HD}\n{s}"),
+                after,
+                85_000_000,
+                &service(),
+                3,
+                1,
+                51,
+            )
+        };
+        let r = read(events, 68_300_000).unwrap();
+        assert_eq!(r.failed, 79_996_857);
+        assert_eq!(read(events, 0), Some(r));
+        assert!(read(events, 79_995_928).is_none());
+        let prior = parse(HD, 0, 21_000_000, &service(), 3, 1, 51).unwrap();
+        let released = 68_300_000;
+        let checkpoint = Checkpoint {
+            verified: Some((prior, 25_000_000)),
+            released,
+        };
+        assert!(checkpoint.permits(r, released));
+        assert!(!Checkpoint::default().permits(r, 0));
+        for p in [
+            Request { input: 2, ..prior },
+            Request { pid: 101, ..prior },
+            Request { slot: 0, ..prior },
+            Request { code: 48, ..prior },
+            Request {
+                failed: prior.failed + 1,
+                ..prior
+            },
+            Request {
+                started: prior.started + 1,
+                ..prior
+            },
+            Request {
+                mode: prior.mode + 1,
+                ..prior
+            },
+            Request {
+                reader: prior.reader + 1,
+                ..prior
+            },
+        ] {
+            assert!(!Checkpoint {
+                verified: Some((p, 25_000_000)),
+                released
+            }
+            .permits(r, released));
+        }
+        for (done, release) in [
+            (64_000_000, released),
+            (25_000_000, 63_000_000),
+            (25_000_000, 80_000_000),
+        ] {
+            assert!(!Checkpoint {
+                verified: Some((prior, done)),
+                released: release
+            }
+            .permits(r, release));
+        }
+        for i in 0..7 {
+            let bad = events
+                .lines()
+                .enumerate()
+                .filter_map(|(n, line)| (n != i).then_some(line))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(read(&bad, 68_300_000).is_none(), "{i}");
+        }
+        for bad in [
+            events.replace("adec1-codec=51","adec1-codec=48"),
+            events.replace("decoder=1: accepted","decoder=0: accepted"),
+            events.replace("stop index 1","stop index 0"),
+            events.replace("03172:03172","03172:03176"),
+            events.replace("result=0","result=-1"),
+            events.replace("03382) alsa_decoder_start","03383) alsa_decoder_start"),
+            events.replace("earc_route: unloaded","messages dropped"),
+            format!("{events}\n[81.000000] alsadec INF (03172:03172) alsa_decoder_stop 2474: alsa_decoder_stop index 1 .")
+        ] { assert!(read(&bad,68_300_000).is_none()); }
     }
     #[test]
     fn hd_pipeline_requires_matching_pcm_start_and_stop() {

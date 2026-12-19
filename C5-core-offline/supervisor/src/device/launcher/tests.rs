@@ -52,6 +52,7 @@ struct Fake<'a> {
     calls: RefCell<Vec<&'static str>>,
     checks: Cell<usize>,
     busy: Cell<u32>,
+    standby: bool,
 }
 impl<'a> Fake<'a> {
     fn new(dir: &'a Scratch, source: &'static str) -> Self {
@@ -62,6 +63,7 @@ impl<'a> Fake<'a> {
             calls: RefCell::new(vec![]),
             checks: Cell::new(0),
             busy: Cell::new(0),
+            standby: false,
         }
     }
     fn step(&self, s: &'static str) -> Result<()> {
@@ -108,6 +110,10 @@ impl Backend for Fake<'_> {
     fn healthy(&self, id: u64) -> Result<()> {
         assert_eq!(id, 70);
         self.step("healthy")
+    }
+    fn standby_ready(&self, id: u64) -> bool {
+        assert_eq!(id, 70);
+        self.standby
     }
     fn can_release(&self, id: u64) -> bool {
         assert_eq!(id, 70);
@@ -212,6 +218,49 @@ fn both_policies_either_cycle_and_already_playing_dts() {
                     wait || cycle == Cycle::Recurring
                 );
             }
+        }
+    }
+}
+#[test]
+fn automatic_standby_needs_verified_release_and_controller_ack() {
+    for policy in [Policy::PowerOn, Policy::FirstStream] {
+        for (fault, last, renew) in [
+            ("", "ack-standby", true),
+            ("remove", "ack-standby", false),
+            ("released", "ack-standby", false),
+            ("", "bad", false),
+            ("", "disable", false),
+        ] {
+            let s = Scratch::new();
+            let c = Config {
+                policy,
+                cycle: Cycle::Recurring,
+            };
+            s.arm(c);
+            let mut b = Fake::new(&s, "DTS");
+            b.standby = true;
+            b.fail = fault;
+            let mut w = Events::new(&s, &["probe DTS", "confirmed", "tick", last]);
+            let r = owner_loop(s.lock(), &b, &mut w);
+            assert_eq!(r.is_ok(), renew);
+            assert_eq!(s.lock().ready().unwrap(), renew.then_some(c));
+            if renew {
+                assert_eq!(
+                    w.output,
+                    [
+                        policy.name(),
+                        "audited",
+                        "active 70",
+                        "standby-released",
+                        "parked"
+                    ]
+                );
+                let next = Fake::new(&s, "DTS_HD");
+                let mut e = Events::new(&s, &["probe DTS_HD", "confirmed", "disable"]);
+                owner_loop(s.lock(), &next, &mut e).unwrap();
+                assert!(e.output.contains(&"active 70".to_owned()));
+            }
+            assert_eq!(s.open().status().unwrap(), Some(("spent", c)));
         }
     }
 }

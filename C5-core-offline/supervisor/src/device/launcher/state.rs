@@ -287,6 +287,15 @@ impl Lease {
         require(d.status()? == Some((SPENT, self.config)))?;
         d.request()
     }
+    // Only the owner reaches this after standby removal, audio health
+    // checks and a live controller acknowledgement. No synthetic Stop
+    // file can survive a crash or mask an intervening veto.
+    pub(super) fn standby_exit(self) -> io::Result<()> {
+        require(self.config.cycle == Cycle::Recurring && self.request()? == Request::Run)?;
+        self.locked
+            .0
+            .transfer(SPENT, ARMED, self.config, |_| Ok(()))
+    }
     // Called only after a requested, verified, quiet driver release. No
     // Drop implementation can rearm a crashed, timed-out, or killed owner.
     pub(super) fn clean_exit(self) -> io::Result<()> {
