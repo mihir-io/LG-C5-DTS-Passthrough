@@ -216,6 +216,42 @@ fn both_policies_either_cycle_and_already_playing_dts() {
     }
 }
 #[test]
+fn recurring_uses_one_receipt_across_two_owners_then_respects_disable() {
+    use std::os::unix::fs::MetadataExt;
+    for policy in [Policy::PowerOn, Policy::FirstStream] {
+        let s = Scratch::new();
+        let c = Config {
+            policy,
+            cycle: Cycle::Recurring,
+        };
+        s.arm(c);
+        let inode = s.0.join("armed").metadata().unwrap().ino();
+        for (source, probe, end) in [
+            ("DTS", "probe DTS", "stop"),
+            ("DTS_HD", "probe DTS_HD", "disable"),
+        ] {
+            assert_eq!(s.lock().ready().unwrap(), Some(c));
+            assert_eq!(s.0.join("armed").metadata().unwrap().ino(), inode);
+            let b = Fake::new(&s, source);
+            b.busy.set(1);
+            let mut w = Events::new(&s, &[probe, "confirmed", end, "tick"]);
+            owner_loop(s.lock(), &b, &mut w).unwrap();
+            assert_eq!(
+                w.output,
+                [policy.name(), "audited", "active 70", "draining", "stopped"]
+            );
+            assert_eq!(b.calls.borrow().last(), Some(&"released"));
+        }
+        assert_eq!(s.0.join("spent").metadata().unwrap().ino(), inode);
+        assert_eq!(s.open().request().unwrap(), Request::Disable);
+        let b = Fake::new(&s, "DTS");
+        let mut w = Events::new(&s, &["probe DTS"]);
+        owner_loop(s.lock(), &b, &mut w).unwrap();
+        assert_eq!(w.output, ["skipped"]);
+        assert!(b.calls.borrow().is_empty());
+    }
+}
+#[test]
 fn aborts_from_any_driver_stage_never_rearm() {
     for phase in [
         "initial",

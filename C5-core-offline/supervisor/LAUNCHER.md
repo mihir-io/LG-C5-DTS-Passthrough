@@ -1,6 +1,6 @@
 # Rust launcher and independent boot guard
 
-**Development implementation for the C5 on 33.31.69.** Both launcher policies ran on a real C5 in [one-use startup trials](#one-use-launcher-on-the-actual-c5). The startup package was removed after testing. A recurring installation and automatic shutdown handoff are still unverified.
+**Development implementation for the C5 on 33.31.69.** Both launcher policies passed [recurring startup after a clean stop](#recurring-startup-after-a-clean-stop) and earlier [one-use startup trials](#one-use-launcher-on-the-actual-c5). The startup package was removed after testing. Automatic shutdown handling remains unverified.
 
 ## Event-based startup under evaluation
 
@@ -55,6 +55,37 @@ Each trial spent one permission, loaded one driver, accepted one decoder Start a
 
 **Cleanup.** Each successful run returned to PCM for quiet release and restored the original factory configuration hash. After removing the temporary package and restarting stock on HDMI 3, the active source saw its original EDID. HDMI 1 still held a different profile until it was selected once. Back on HDMI 3 all four EDIDs, both configuration databases, the menu cache and the Homebrew startup script matched baseline. No test job, supervisor or driver remained. Stock stereo PCM at 48 kHz passed.
 
+## Recurring startup after a clean stop
+
+Each policy completed two consecutive software restarts with a single temporary setup. The first boot played DTS core and the second played DTS-HD MA. The host supplied silent tracks on HDMI 3 and requested Stop after returning to quiet PCM. It waited for the owner to release the module and finish before requesting the next restart. **There was no new grant, model change, file transfer or startup job installation between boots in a pair.** The TV retained `TrueHD+dts` across that boundary. The HDMI input used bitstream, Pass Through and eARC with Quick Start+ off.
+
+| Mode | Boot | Stream | Launcher entry | Relevant LG rejection | eARC callback | Rejection to output |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| Power-on | 1 | DTS core | 30.680 s | 34.256 s | 41.797 s | 7.541 s |
+| Power-on | 2 | DTS-HD MA | 32.410 s | 18.464 s | 38.722 s | 20.258 s |
+| First-stream | 1 | DTS core | 30.215 s | 77.646 s | 83.416 s | 5.769 s |
+| First-stream | 2 | DTS-HD MA | 30.706 s | 71.700 s | 77.363 s | 5.662 s |
+
+Entry, rejection and callback are seconds since kernel boot. The endpoint is the C5 output callback. Silent samples cannot establish receiver lock or listening delay.
+
+* On the first power-on start, the source saw the stock EDID before a link transition and the full DTS profile. The first rejection at 18.612 s was superseded. The supervisor acted on the replacement only. Entry to output was 11.118 s including renegotiation. On the second power-on boot the initial observations were 14.118 and 14.285 s old. The same request still qualified and output followed 6.312 s after launch.
+* Both first-stream boots reached 48 kHz stereo PCM with the two processes listening, no module present and the receipt still armed. Only the later encoded track caused a claim. MA reproduced the qualified pipeline flag after PCM.
+* Each boot showed one claim, one driver activation, one accepted Start, no DSP reset and the expected event, format setter and output callback. Core used event 5 at 48 kHz and MA used event 7 at 192 kHz. The underflow counter stayed constant across the two encoded samples on each boot, 10.7 to 12.6 seconds apart. Transition counts can differ. An unrelated `update.service` failure ended before launcher entry on one boot. It returned to success on the next and stock boots.
+
+### Separating the boot count from permission to load
+
+The [lab entry](examples/trial/entry.rs) advances a single checked job from the pair name to the final name with a non-replacing rename and directory sync. The final invocation unlinks and syncs before handing off. In both cases the [bounded wrapper](src/device/launcher/trial.rs) uses the existing supervisor and owner. The entry cannot issue a permission. A lab-only 180 s timeout requests Disable if still running. It cannot grant another start. There is no timeout of that kind in normal operation.
+
+The test compared file identities and digests across the boundary. The same receipt moved from armed to spent on claim and back to armed after verified clean removal. The second boot claimed it again. Disable then left it spent, restored `TrueHD` and prevented another ordinary launcher invocation from touching the driver. Retirement removed the disabled record. The two policies were tested separately with a new setup for each.
+
+This verifies the explicit Stop path. A remote-control shutdown may stop LG audio services before the owner can confirm quiet removal. An interrupted owner cannot renew a spent receipt. An automatic shutdown test should establish when the owner receives the shutdown signal and whether it completes release before the audio graph disappears.
+
+### Build and rollback
+
+The lab ARMv7 binary with `boot-lab,event-startup` had SHA-256 `a5da363de7475b067b19e451956988a94403e30d3d03dec5abf3cb8dd0abbd16`. Clippy passed. The lab suites passed 163 native and 161 emulated ARM unit tests plus the example tests. Both builds and the TV reproduced 2,249 decisions from 19 playback recordings. The builder runs rejected all 34 injected faults.
+
+After removal a stock restart cleared the active source's cached offer. HDMI 1 required one selection to return to its initial profile. All four EDIDs, both configuration files, the menu cache and Homebrew startup script then matched the initial hashes. The HDMI 3 source independently read its original EDID. Stereo PCM passed at 48 kHz. No startup entry, package, receipt, supervisor, test report or kernel module remained.
+
 ## What starts
 
 One executable serves two processes. The controller observes the active source and performs a single verified audio retry if LG already rejected it. A separate owner runs from a verified RAM copy, holds the installation lock and is the only process in the launcher that can insert or retire the driver. The controller can send a candidate digest, confirmation and heartbeats. It cannot supply an insertion command, address, mixer value or new timeout.
@@ -95,7 +126,7 @@ With `once`, even success consumes the permission. With `recurring`, only an int
 
 The first integration must establish when webOS can request clean shutdown while a quiet graph is still observable. If it kills the service without that handoff, the next fresh launch stays off after a prior load. The control path cannot unfreeze the kernel, promise a particular filesystem result after physical power loss or restore the original EDID before a source reads it. A still-active snapshot could also preserve live execution. No assumption depends on a unique boot ID.
 
-## Audio already playing at startup
+## Audio already playing at startup with the earlier timing policy
 
 One stock restart with Quick Start+ off placed the initial PCM decoder request at 18.028 s and the end of the empty Homebrew job list at 31.06 s. The difference was 13.032 s. A DTS rejection at the same time would have left less than a second to finish the old checks.
 
@@ -107,7 +138,7 @@ If the first observation is already too late, the launcher leaves the stream alo
 
 ## Control interface
 
-These are development entry points. They have not been run on the TV.
+These are development entry points. The recurring trials used the normal control operations and a bounded lab wrapper around the supervisor.
 
 | Argument | Purpose |
 | --- | --- |

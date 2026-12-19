@@ -1,5 +1,5 @@
 //! The default build is a timing control with no external commands.
-//! A separate boot-lab build can start a pinned one-use trial.
+//! The boot-lab build also supports pinned one-use and two-start trials.
 #![forbid(unsafe_code)]
 use rustix::time::{clock_gettime, ClockId};
 use std::{
@@ -19,7 +19,7 @@ fn clock() -> u64 {
     t.tv_sec as u64 * 1_000_000 + t.tv_nsec as u64 / 1000
 }
 
-fn consume(job: &Path, image: &Path, uid: u32) -> io::Result<()> {
+fn checked_parent(job: &Path, image: &Path, uid: u32) -> io::Result<File> {
     let m = job.symlink_metadata()?;
     let running = image.metadata()?;
     let parent = job
@@ -38,7 +38,10 @@ fn consume(job: &Path, image: &Path, uid: u32) -> io::Result<()> {
     {
         return Err(io::Error::other("unexpected job"));
     }
-    let handle = File::open(parent)?;
+    File::open(parent)
+}
+fn consume(job: &Path, image: &Path, uid: u32) -> io::Result<()> {
+    let handle = checked_parent(job, image, uid)?;
     fs::remove_file(job)?;
     handle.sync_all()?;
     if job.try_exists()? {

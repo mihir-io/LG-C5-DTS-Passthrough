@@ -397,7 +397,9 @@ pub(super) fn dispatch(mode: &str) -> Result<()> {
         #[cfg(feature = "boot-lab")]
         ("--c5-launch-observe-owner", []) => trial::observer(),
         #[cfg(feature = "boot-lab")]
-        ("--c5-launch-trial", []) => trial::once(),
+        ("--c5-launch-trial", []) => trial::bounded(Cycle::Once),
+        #[cfg(all(feature = "boot-lab", feature = "event-startup"))]
+        ("--c5-launch-pair", []) => trial::bounded(Cycle::Recurring),
         #[cfg(feature = "boot-lab")]
         ("--c5-launch-test-interruption", []) => trial::interrupt(),
         ("--c5-launch", []) => supervise(),

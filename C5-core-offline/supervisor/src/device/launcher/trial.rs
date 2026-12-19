@@ -101,18 +101,28 @@ pub(super) fn observe() -> Result<()> {
     )
 }
 
-// The stop requests ordinary quiet retirement. It cannot force an unload
-// during active playback. The independent owner still monitors the pipe.
-pub(super) fn once() -> Result<()> {
+// The trial timeout may never renew a recurring permission. Only the
+// regular explicit stop and verified release path can do that. An expired
+// pair test latches Disable, which still waits for safe retirement.
+pub(super) fn bounded(cycle: Cycle) -> Result<()> {
     let locked = disk(store()?.lock())?;
-    let c = one(&locked)?;
+    let Some(c) = disk(locked.ready())? else {
+        // A spent first boot must take the normal reconciliation path.
+        check(cycle == Cycle::Recurring, "no trial permission")?;
+        return disk(locked.reconcile(restore_model)).map(drop);
+    };
+    check(c.cycle == cycle, "trial cycle mismatch")?;
     drop(locked);
     eprintln!("trial entry {} {}", now(), c.policy.name());
     let stop = store()?;
+    let (limit, request) = match cycle {
+        Cycle::Once => (140_000, Request::Stop),
+        Cycle::Recurring => (180_000, Request::Disable),
+    };
     disk(std::thread::Builder::new().spawn(move || {
-        sleep(140_000);
+        sleep(limit);
         if stop.request().ok() == Some(Request::Run) {
-            let _ = stop.signal(Request::Stop);
+            let _ = stop.signal(request);
         }
     }))?;
     supervise()?;

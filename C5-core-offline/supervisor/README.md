@@ -1,6 +1,6 @@
 # C5 audio supervisor for ARC, eARC and Optical
 
-The [Rust launcher and independent boot guard](LAUNCHER.md) have run in [one-use C5 startup trials](LAUNCHER.md#one-use-launcher-on-the-actual-c5) on the measured eARC configuration. Both power-on and first-stream policies activated the driver. Startup timing, refusal cases and the distinction between Active Standby and a fresh boot are covered in the report. Recurring installation remains experimental.
+The [Rust launcher and independent boot guard](LAUNCHER.md) passed [two consecutive C5 boots per policy](LAUNCHER.md#recurring-startup-after-a-clean-stop) on the measured eARC configuration. A controlled clean stop renewed permission before each second boot. Automatic shutdown detection and an ongoing installation remain unverified. The trial package was removed.
 
 The optional [event-based startup path](LAUNCHER.md#event-based-startup-under-evaluation) passed [four one-use C5 trials](LAUNCHER.md#event-based-trials-on-the-c5). It replaces request-age cutoffs with HDMI and decoder event checks and waits for route and output evidence. The default build retains the earlier timing policy.
 
