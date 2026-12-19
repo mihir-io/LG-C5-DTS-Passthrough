@@ -1,12 +1,12 @@
-//! Autonomous TV-side observer. This loop never writes a setting or a
-//! profile. A separate bounded experiment exercises a single reversible
-//! publication on a non-foreground input.
+//! The autonomous observation loop never writes a setting or profile.
+//! Explicit installation transitions can separately repair stale offers.
 use super::*;
 mod exercise;
 mod generate;
 mod native;
 mod policy;
 mod receiver;
+mod refresh;
 use edid::{Edit, Offer};
 pub(super) use exercise::{exercise, release_guard};
 pub(super) use generate::first_replay;
@@ -16,6 +16,7 @@ pub(super) use native::{listen, prepare, rehearsal};
 pub(super) use native::{recovery_route, startup_ready};
 pub(super) use policy::replay;
 use receiver::Receiver;
+pub(super) use refresh::refresh_installed;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]

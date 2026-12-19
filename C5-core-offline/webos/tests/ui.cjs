@@ -281,6 +281,15 @@ const qt=k=>'[data-key="'+k+'"]';
     eq(await page.locator('.receiver').innerText(),'No passthrough output selected');
     eq((await page.locator('.checklist p').innerText()).includes('Select Sound Out'),true);
     eq(await writes(),[['eArcSupport','off'],['inputAudioFormatHDMI2','pcm']]);
+    await start({earcRace:true});
+    await click('nav-diagnostics');await click('soundChecklist');await checklist();
+    await click('sound-2');await title('eARC Support');
+    eq((await page.locator('.dialog').innerText()).includes('switch Sound Out to TV Speaker'),true);
+    await click('option1');await checklist();await click('sound-2');await click('option1');await checklist();
+    eq(await current(),'sound-0');
+    eq((await page.locator('.checklist p').innerText()).includes('Check Sound Out'),true);
+    eq(await writes(),[['eArcSupport','off']]);
+    eq((await calls()).filter(c=>c==='earcOn').length,1);
     for(const setup of [{root:false},{blocked:true}]){
       await start(setup);await click('nav-diagnostics');await click('soundChecklist');
       await title(setup.blocked?'Check required':'Access required');eq((await calls()).includes('soundRead'),false);eq(await writes(),[]);

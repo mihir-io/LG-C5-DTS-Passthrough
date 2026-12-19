@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn manager_only_accepts_silent_release_with_existing_owner() {
+fn manager_only_accepts_release_with_existing_owner() {
     assert_eq!(quiet_port("manager", true, 37), Ok((1, false)));
     assert!(quiet_port("manager", true, 0).is_err());
     for owner in [0, 37] {
@@ -16,6 +16,139 @@ fn manager_only_accepts_silent_release_with_existing_owner() {
             }
         }
     }
+}
+#[test]
+fn stale_clock_release_requires_a_complete_stopped_graph() {
+    let mut frame = Frame {
+        begin: 0,
+        end: 0,
+        owner: 37,
+        hdmi: ["1", "1", "PCM", "192000", "20736", "468750"].map(str::to_owned),
+        decoders: vec![
+            ["UNKNOWN", "0", "0", "UNKNOWN", "0", "0"].map(str::to_owned),
+            ["HDMI_PORT1", "0", "1", "UNKNOWN", "2", "1"].map(str::to_owned),
+        ],
+        outputs: (
+            0,
+            ["0", "0", "0", "1", "PCM", "1", "0", "0"].map(str::to_owned),
+            ["1", "1", "0", "PCM", "1", "0"].map(str::to_owned),
+            ["On", "1", "0"].map(str::to_owned),
+        ),
+        arc_on: "0".into(),
+        arc_fields: json!({"Underflow":"4"}),
+        optic_fields: json!({}),
+        edid: STOCK3.into(),
+        input1: STOCK1.into(),
+    };
+    let bound = |f: &Frame| stopped_port(f, "manager", true, 37);
+    for n in 1..=4 {
+        frame.decoders[1][0] = format!("HDMI_PORT{}", driver_index(n).unwrap());
+        assert_eq!(bound(&frame), Some(n));
+        frame.decoders.swap(0, 1);
+        assert_eq!(bound(&frame), Some(n));
+        frame.decoders.swap(0, 1);
+    }
+    for k in ["DTS", "AC3", "TRUEHD", "NO_AUDIO"] {
+        let mut f = frame.clone();
+        f.hdmi[2] = k.into();
+        assert_eq!(bound(&f), None);
+    }
+    for (front, release, id) in [
+        ("manager", false, 37),
+        ("manager", true, 0),
+        ("manager", true, 3),
+        ("home", true, 37),
+        ("1", true, 37),
+    ] {
+        assert!(stopped_port(&frame, front, release, id).is_none());
+    }
+    for (slot, k, v) in [
+        (1, 1, "1"),
+        (1, 2, "0"),
+        (1, 3, "DTS"),
+        (1, 0, "APP"),
+        (0, 1, "1"),
+        (0, 5, "1"),
+    ] {
+        let mut f = frame.clone();
+        f.decoders[slot][k] = v.into();
+        assert!(bound(&f).is_none());
+    }
+    for (idx, v) in [(3, "Pass-Through"), (4, "0"), (5, "2")] {
+        let mut f = frame.clone();
+        f.outputs.2[idx] = v.into();
+        assert!(bound(&f).is_none());
+    }
+    frame.hdmi[3] = "48000".into();
+    assert_eq!(bound(&frame), Some(4));
+    frame.hdmi[2] = "DTS_HD".into();
+    assert_eq!(bound(&frame), None);
+    for (label, rate) in [("DTS_HD", "192000"), ("DTS", "48000")] {
+        frame.hdmi[2] = label.into();
+        frame.hdmi[3] = rate.into();
+        assert_eq!(bound(&frame), Some(4));
+        assert!(stopped_port(&frame, "manager", false, 37).is_none());
+        assert!(stopped_port(&frame, "4", true, 37).is_none());
+        let mut active = frame.clone();
+        active.decoders[1][1] = "1".into();
+        assert_eq!(bound(&active), None);
+        let mut encoded = frame.clone();
+        encoded.outputs.2[3] = "Pass-Through".into();
+        assert_eq!(bound(&encoded), None);
+    }
+    frame.outputs.1[2] = "1".into();
+    assert_eq!(bound(&frame), None);
+}
+#[test]
+fn retained_dts_needs_advancing_video_and_stationary_audio_on_the_same_link() {
+    let a = Link {
+        audio: 47_654,
+        video: 866_432,
+        generation: [29, 77, 0, 149],
+    };
+    let b = Link {
+        video: a.video + 14,
+        ..a
+    };
+    let at = 95_000;
+    assert_eq!(idle_events(a, b, at), Some((a.audio, a.generation)));
+    for other in [
+        a,
+        Link {
+            audio: b.audio + 1,
+            ..b
+        },
+        Link { audio: 0, ..b },
+        Link { video: 0, ..b },
+        Link {
+            video: a.video + 120,
+            ..b
+        },
+        Link {
+            generation: [29, 78, 0, 149],
+            ..b
+        },
+    ] {
+        assert!(idle_events(a, other, at).is_none());
+    }
+    assert!(idle_events(a, b, 501_000).is_none());
+    assert!(idle_events(a, b, 5_000).is_none());
+    assert!(idle_events(Link { audio: 0, ..a }, Link { audio: 0, ..b }, at).is_none());
+    let c = Link {
+        audio: b.audio + 1,
+        ..b
+    };
+    assert_ne!(
+        idle_events(a, b, at),
+        idle_events(
+            c,
+            Link {
+                video: c.video + 14,
+                ..c
+            },
+            at
+        )
+    );
 }
 #[cfg(feature = "event-startup")]
 #[test]

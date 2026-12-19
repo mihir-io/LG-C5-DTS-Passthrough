@@ -15,7 +15,7 @@ pub(super) fn restore_installed() -> std::io::Result<()> {
         check(self_bytes()? == image, "controller changed")?;
         l.original(&image)
     };
-    model::restore(&read().map_err(std::io::Error::other)?)
+    model::restore(&read().map_err(std::io::Error::other)?, true)
 }
 use files::Layout;
 
@@ -175,7 +175,7 @@ fn enable(l: &Layout, mode: &str) -> Result<Value> {
         "disable and finish restoration first",
     )?;
     support::target()?;
-    if let Err(e) = prepare(c) {
+    if let Err(e) = prepare(c, || standalone::refresh_installed(true)) {
         // A failed setup may have saved the model key. Reconcile owned
         // pending state now, retaining the evidence if verification fails.
         if matches!(disk(d.status())?, Some(("pending", _))) {
@@ -322,16 +322,19 @@ fn manage(args: &[String]) -> Result<Value> {
             disk(std::env::set_current_dir(&l.root))?;
             enable(&l, &args[1])
         }
-        "disable" | "uninstall" => retire_owned(
-            d,
-            || check(absent()? && owner()? == 0, "driver still present"),
-            || model::restore(&original),
-            || {
-                trace::command("clear")?;
-                l.remove(&installed)
-            },
-            verb == "uninstall",
-        ),
+        "disable" | "uninstall" => {
+            let activation = disk(d.status())?.is_some();
+            retire_owned(
+                d,
+                || check(absent()? && owner()? == 0, "driver still present"),
+                || model::restore(&original, activation && app == installed),
+                || {
+                    trace::command("clear")?;
+                    l.remove(&installed)
+                },
+                verb == "uninstall",
+            )
+        }
         _ => Err("unsupported operation"),
     }
 }

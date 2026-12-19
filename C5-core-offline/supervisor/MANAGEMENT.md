@@ -1,6 +1,6 @@
 # Managing DTS passthrough on a C5
 
-**Development package.** The [webOS app and native service](../webos/README.md) reached **Ready to install** on the reference TV. The [Rust backend](src/device/launcher/app.rs) implements setup, both loading policies, diagnosis and removal. Version 0.1.3 passed installation and removal through the app on the C5 with DTS disabled. Earlier [hardware trials](LAUNCHER.md) used temporary jobs.
+**Experimental package for LG OLED77C5PUA, firmware 33.31.69.** The [webOS app and native service](../webos/README.md) use the [Rust controller](src/device/launcher/app.rs) for setup, both loading policies, diagnostics and removal. Read the [release requirements](https://github.com/mihir-io/LG-C5-DTS-Passthrough/releases/tag/v0.1.7) before installing. Earlier [hardware startup trials](LAUNCHER.md) used temporary jobs.
 
 ## Restoring the original HDMI setting
 
@@ -119,7 +119,7 @@ The ARMv7 supervisor was 1,580,900 bytes with SHA-256 `7909b9a57646e4b1ac4273cbc
 
 ## App integration checks
 
-The package adds one regression test for release while this app is in the foreground. Startup requires its original checks. Release requires an existing owner, idle decoders, no HDMI audio clock, a stable foreground and unchanged counters. Three additional tests cover the sound menu, bounded changes and failures. Two tests cover retained events and report inclusion. The current build passed 190 native tests and 188 on emulated ARMv7, plus seven example tests on each. The 19 recorded sessions and 34 fault cases retained the prior decisions. The new ARMv7 supervisor SHA-256 is `7aa0f5160ec3d5b49db9da7b12762d329bb8c09a41ac7ebcb1b38d878b9bc0c7`.
+Version 0.1.3 added one regression test for release while this app is in the foreground. Startup requires its original checks. Release requires an existing owner, idle decoders, no HDMI audio clock, a stable foreground and unchanged counters. Three additional tests cover the sound menu, bounded changes and failures. Two tests cover retained events and report inclusion. That build passed 190 native tests and 188 on emulated ARMv7, plus seven example tests on each. The 19 recorded sessions and 34 fault cases retained the prior decisions. Its ARMv7 supervisor SHA-256 is `7aa0f5160ec3d5b49db9da7b12762d329bb8c09a41ac7ebcb1b38d878b9bc0c7`.
 
 ## Disabled installation on the C5
 
@@ -137,7 +137,7 @@ The effective setting already matched the saved value. The original LG configura
 
 ## Activation through the app on the C5
 
-The next trial used the same 0.1.3 package on firmware 33.31.69. It exercised **At power on** on a running TV, with a black picture on HDMI 3 and eARC confirmed on HDMI 2. It did not include a reboot. **Both playback checks passed with assistance.** Activation and removal still need a reliable way to refresh the formats that a connected HDMI source can see.
+The next trial used the same 0.1.3 package on firmware 33.31.69. It exercised **At power on** on a running TV, with a black picture on HDMI 3 and eARC confirmed on HDMI 2. It did not include a reboot. **Both playback checks passed with assistance.** Activation and removal in that version needed a reliable way to refresh the formats that a connected HDMI source can see.
 
 ### Startup and playback
 
@@ -162,3 +162,32 @@ On reopening, **DTS is off** and the original receipt matched. Canceling removal
 During a separate refresh, **eARC Support → Off** succeeded. Sound Out changed to TV Speaker and the [settings check](src/device/launcher/app/sound.rs) rejected the request to turn eARC back on when its two menu reads differed. The app showed **Change unconfirmed**. An independent test guard restored the original HDMI output and eARC preference. The app did not perform that last recovery by itself.
 
 **Final verification** matched the two original LG configuration files, EDID cache, startup script, four port EDIDs and all 24 control package files by hash. The original sound preferences, volume and eARC link were back. HDMI 3 advertised TrueHD without either DTS format, as confirmed from the source. Stock stereo PCM reached eARC with the driver absent. No project process remained after the control service idled out.
+
+## HDMI refresh and first-stream recovery in the packaged app
+
+Three separate conditions explain the difference between a saved setting, an advertised format and a working driver.
+
+1. **HDMI capability.** LG can save `TrueHD+dts` while a connected source still reads an older EDID. An explicit enable or restore in the foreground app can now [request an audio-only EDID update](src/device/standalone/refresh.rs) through LG's input manager. The driver must be absent. The controller checks the return port, confirmed eARC capability, bitstream preference, current EDID, speaker map, both LG control records and reversibility. A connected, eligible input with a stale offer can receive one hot-plug pulse. The controller verifies the resulting EDID and takes new observations before any further action. It leaves the return port, already correct inputs and ineligible inputs alone. A missing reply never authorizes a second pulse.
+2. **First DTS-HD stream.** Opening the app can stop the PCM decoder while the HDMI mode remains PCM. Returning to HDMI can reopen PCM without another mode notification. The [event parser](src/device/driver/late/local/continuity.rs) recognizes the service stop, decoder configuration, PCM selection and successful start, transition out of PCM, matching slot stop and subsequent DTS-HD request. The configuration and start must agree on their worker. Stop may come from another worker of the same service. The two HDMI events must still have the same reader and physical input. This evidence qualifies one specific retained pipeline shape during the hardware audit. It cannot authorize a load by itself. Missing history or an ambiguous graph can still cause a guarded stop.
+3. **Driver release.** The [release check](src/device/driver/late/local/startup.rs) recognizes a retained 48 or 192 kHz clock when the foreground app requests retirement of its own loaded driver. It requires the HDMI decoder to be stopped and muted, its peer closed, no encoded output, and an unchanged audio graph, EDID and counters for at least 2.1 seconds. If LG keeps reporting DTS at 48 kHz or DTS-HD at 192 kHz, the supervisor also checks that video InfoFrames continue arriving on that port while audio InfoFrames have stopped. It compares the audio count and link generation across the whole release window and checks again immediately before release. InfoFrames carry metadata. Their absence alone would be insufficient. This exception is unavailable for insertion.
+
+The new path avoids the manual eARC toggle used during the 0.1.3 trial. The [sound checklist](../webos/ui/sound.js) warns that changing eARC can move Sound Out to TV Speaker. A changed menu cancels a stale request. The app can reread the settings and direct the user to Sound Out. It never silently selects another destination. An ambiguous result after a write still calls for **Refresh**.
+
+### Version 0.1.7 hardware checks
+
+On the running reference TV, the test installed the audio software, enabled a loading policy, played two silent HDMI 3 files, then disabled and uninstalled through Manage. A separate measurement checked the live input, decoder slot, driver identity, eARC callbacks and recovery. Each policy started with a fresh installation.
+
+| Selected policy | First file | Second file | Before disabling | Time to verify disabled |
+| --- | --- | --- | --- | --- |
+| First DTS stream | DTS-HD MA | DTS core | LG still reported DTS at 48 kHz after the source closed. | 13.51 s |
+| At power on | DTS core | DTS-HD MA | LG reported PCM with a retained 192 kHz clock. | 13.65 s |
+
+The disable times include navigating the app and independently verifying the files and receipt. They are unrelated to playback latency. In the first-stream run, about 5.9 seconds elapsed between the first measured DTS-HD input and the full set of valid output checks. The TV can briefly report unsupported audio before recovery.
+
+DTS core matched decoder codec 48, event 5 and a two-channel, 48 kHz eARC carrier. DTS-HD MA matched decoder codec 51, event 7 and an eight-channel, 192 kHz carrier. Carrier channel counts describe HDMI transport. Each pair kept one active driver instance. Each of the four files yielded 46 consecutive valid readings over more than 14 seconds with a steady underflow counter, and the DSP reset count remained zero. The absolute underflow counter did rise between checks, especially while the idle input retained the last format. The observation windows do not measure those transitions or audible quality.
+
+The app used the saved `TrueHD` value, verified all four HDMI profiles before removal and preserved the receipt when the first uninstall prompt was canceled. Confirmation then removed the driver files and startup entry. The control IPK remained installed. The package tests used a running TV. Cold start, overnight use and reinstalling an app removed ahead of the audio software are separate tests.
+
+The release build passed 195 native and 193 emulated ARM tests, plus seven example tests on each architecture. Native and ARM decisions matched over 2,249 observations from 19 recordings. Both stopped at the offending observation in all 34 fault cases. The packaged UI passed 268 assertions including stale eARC changes. The eARC preference stayed on during these hardware runs.
+
+The test IPK SHA-256 is `7a41ff084b8ade1bc4abb60e9cdd4cdb2102359e46272fd06d0b3e3a819fd007`. The ARM supervisor SHA-256 is `a02af45045b79d308c37c366ff91da0558cf72d82862de0e4aeef39ad06afbd0`. The unchanged module was reproduced from its release source archive.

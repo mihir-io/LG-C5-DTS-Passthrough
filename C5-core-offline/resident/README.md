@@ -23,6 +23,6 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -Wno-unused-function \
 /tmp/c5-resident-rules
 ```
 
-To reconstruct the tested C sources, copy the pinned upstream kmod tree into a separate build directory. Apply `driver.patch` there with `patch --fuzz=0 -p1`. Place `c5_output.h` next to `target/aud-hal/earc_route.c`. The lab uses the original upstream build script for generation 5.4 and Debian GCC 12.2 for AArch64. The supervisor accepts only the exact tested binary digest. The project distributes no compiled kernel module or LG files.
+To reconstruct the tested C sources, copy the pinned upstream kmod tree into a separate build directory. Apply `driver.patch` there with `patch --fuzz=0 -p1`. Place `c5_output.h` next to `target/aud-hal/earc_route.c`. The lab uses the original upstream build script for generation 5.4 and Debian GCC 12.2 for AArch64. The supervisor accepts only the exact tested binary digest. The [v0.1.7 release](https://github.com/mihir-io/LG-C5-DTS-Passthrough/releases/tag/v0.1.7) includes the module in the IPK and a separate matching source archive with the upstream build tool. The archive rebuilt the exact module using Debian GCC 12.2.0-14 and binutils 2.40. The repository excludes LG firmware.
 
-See the [hardware checks and limitations](../supervisor/VALIDATION.md). Nothing starts at boot.
+See the [hardware checks and limitations](../supervisor/VALIDATION.md). Installing and enabling the audio software through the [control app](../webos/README.md) activates a guarded startup entry. The IPK alone leaves the module unloaded.

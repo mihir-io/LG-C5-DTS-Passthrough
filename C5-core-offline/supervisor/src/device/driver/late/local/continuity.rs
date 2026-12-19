@@ -164,6 +164,9 @@ fn route_event(state: State, event: &str, t: u64) -> State {
 fn previous_pcm(log: &str, req: &Request) -> Option<u64> {
     enum Pcm {
         Empty,
+        Parked,
+        Reopening(u32),
+        Configured(u32),
         Mode,
         Codec(u32),
         Starting(u32),
@@ -225,6 +228,39 @@ fn previous_pcm(log: &str, req: &Request) -> Option<u64> {
         }
         state = match state {
             _ if mode("1(NO_AUDIO) -> 2(PCM).") => Mode,
+            // LG dispatches Stop separately. Its worker can differ from
+            // Start's, but the process, slot and HDMI reader must match.
+            Ending
+                if op == "stop"
+                    && row.ends_with(&format!(": alsa_decoder_stop index {slot} .")) =>
+            {
+                Stopped(t)
+            }
+            // Opening the management app can stop this decoder while
+            // LG retains PCM mode. Returning to HDMI then starts PCM
+            // without another NO_AUDIO -> PCM notification. Require the
+            // service's own Stop, both configuration steps, a complete
+            // PCM Start and a matching Stop on that same decoder. The
+            // subsequent two HDMI mode events still bind port and reader.
+            _ if task == req.pid
+                && op == "stop"
+                && row.ends_with(&format!(": alsa_decoder_stop index {slot} .")) =>
+            {
+                Parked
+            }
+            Parked if op == "drcmode" && task != req.pid && row.contains(&index) => Reopening(task),
+            Reopening(id) if task == id && op == "dmxmode" && row.contains(&index) => {
+                Configured(id)
+            }
+            Configured(id)
+                if task == id
+                    && op == "codec"
+                    && row.ends_with(&format!(
+                        ": alsa_decoder_codec index {slot} codec 1 (PCM) ."
+                    )) =>
+            {
+                Codec(id)
+            }
             Mode if matches!(op, "drcmode" | "dmxmode") && row.contains(&index) => Mode,
             Mode if op == "codec"
                 && row.ends_with(&format!(
@@ -248,12 +284,6 @@ fn previous_pcm(log: &str, req: &Request) -> Option<u64> {
                 Playing
             }
             Playing if mode("2(PCM) -> 1(NO_AUDIO).") => Ending,
-            Ending
-                if op == "stop"
-                    && row.ends_with(&format!(": alsa_decoder_stop index {slot} .")) =>
-            {
-                Stopped(t)
-            }
             Stopped(at) if mode("1(NO_AUDIO) -> 6(DEFAULT).") => Default(at),
             Default(at) if mode("6(DEFAULT) -> 1(NO_AUDIO).") => Stopped(at),
             _ => Empty,
@@ -659,6 +689,65 @@ mod tests {
             let req = read(&bad);
             assert_eq!(req.pcm_stop, None, "{bad}");
             assert_ne!(req, qualified);
+        }
+    }
+    #[test]
+    fn retained_pcm_mode_needs_complete_reopen_and_matching_hd_handoff() {
+        // C5 returning from the management panel. The first HDMI
+        // notification is the end of PCM, not its start.
+        let pcm = "[   13.290796] alsadec INF (03172:03172) alsa_decoder_stop 2474: alsa_decoder_stop index 1 .
+[   15.987573] alsadec INF (03172:03406) alsa_decoder_drcmode 3361: alsa_decoder_drcmode index 1 dolby_drcmode 0 (LINE) .
+[   15.987609] alsadec INF (03172:03406) alsa_decoder_dmxmode 3540: alsa_decoder_dmxmode index 1 downmix_mode 1 (LTRT) .
+[   15.988999] alsadec INF (03172:03406) alsa_decoder_codec 1943: alsa_decoder_codec index 1 codec 1 (PCM) .
+[   15.989074] alsadec INF (03172:03406) alsa_decoder_start 2233: dec1 is starting..
+[   15.990472] alsadec INF (03172:03406) alsa_decoder_start 2317: decoder_start index 1 .
+[   18.071529] alsadec NOT (03172:03606) alsa_decoder_hdmi_audiomode_get 3059: hdmi audio type is changed, port 1 type 2(PCM) -> 1(NO_AUDIO).
+[   18.074868] alsadec INF (03172:03406) alsa_decoder_stop 2474: alsa_decoder_stop index 1 .";
+        let read = |s: &str| {
+            parse(
+                &format!("{s}\n{HD}"),
+                18_600_000,
+                60_000_000,
+                &service(),
+                3,
+                1,
+                51,
+            )
+            .and_then(|r| r.pcm_stop)
+        };
+        assert_eq!(read(pcm), Some(18_074_868));
+        let other = pcm.replace("03406) alsa_decoder_stop", "03408) alsa_decoder_stop");
+        assert_eq!(read(&other), read(pcm));
+        for i in 0..pcm.lines().count() {
+            let incomplete = pcm
+                .lines()
+                .enumerate()
+                .filter_map(|(j, l)| (i != j).then_some(l))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert_eq!(read(&incomplete), None, "missing event {i}");
+        }
+        for bad in [
+            pcm.replace("03172:03172", "03172:03406"),
+            pcm.replace("13.290796", "11.290796"),
+            pcm.replace("port 1", "port 0"),
+            pcm.replace("03606", "03607"),
+            pcm.replace("codec 1 (PCM)", "codec 2 (AAC)"),
+            pcm.replace("03406) alsa_decoder_dmx", "03407) alsa_decoder_dmx"),
+            pcm.replace("dmxmode index 1", "dmxmode index 0"),
+            other.replace("03172:03408", "03173:03408"),
+            other.replace(
+                "03408) alsa_decoder_stop 2474: alsa_decoder_stop index 1",
+                "03408) alsa_decoder_stop 2474: alsa_decoder_stop index 0",
+            ),
+            pcm.replace("03406) alsa_decoder_start", "03407) alsa_decoder_start"),
+            pcm.replace("decoder_start index 1", "decoder_start index 0"),
+            pcm.replace(
+                "[   15.988999]",
+                "[   15.988000] messages dropped\n[   15.988999]",
+            ),
+        ] {
+            assert_eq!(read(&bad), None, "{bad}");
         }
     }
     #[test]

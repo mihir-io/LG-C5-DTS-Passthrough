@@ -73,6 +73,63 @@ struct Quiet {
     underflow: u64,
     offer: String,
     first: String,
+    stopped: Option<Box<Frame>>,
+    // A change between any two samples restarts the release window.
+    audio_events: Option<(u64, [u64; 4])>,
+}
+
+// A source can close its device but leave LG reporting the previous
+// encoded format. Require a live video heartbeat on the same link with
+// no new audio InfoFrames or clock/format changes. These observations
+// only supplement the stopped decoder and output graph checks.
+fn idle_events(a: Link, b: Link, us: u64) -> Option<(u64, [u64; 4])> {
+    ((60_000..=500_000).contains(&us)
+        && a.generation == b.generation
+        && a.audio != 0
+        && a.audio == b.audio
+        && b.video
+            .checked_sub(a.video)
+            .is_some_and(|n| (1..=us / 1000 + 12).contains(&n)))
+    .then_some((a.audio, a.generation))
+}
+
+fn retained_events(port: usize) -> Result<(u64, [u64; 4])> {
+    let at = now();
+    let a = Link::read(port)?;
+    sleep(95);
+    let b = Link::read(port)?;
+    idle_events(a, b, now().saturating_sub(at)).ok_or("unconfirmed HDMI idle")
+}
+
+// After the HDMI app loses focus LG can retain the last carrier clock.
+// Require the stopped, muted HDMI decoder and an otherwise closed graph.
+// A candidate port alone never proves release or qualifies insertion.
+fn stopped_port(f: &Frame, front: &str, release: bool, id: u64) -> Option<usize> {
+    if front != "manager"
+        || !release
+        || id == 0
+        || f.owner != id
+        || !f.clocked()
+        || !matches!(
+            (f.hdmi[2].as_str(), f.hdmi[3].as_str()),
+            ("PCM", "48000" | "192000") | ("DTS", "48000") | ("DTS_HD", "192000")
+        )
+        || !f.output(true)
+        || f.outputs.1[4..] != ["PCM", "1", "0", "0"]
+        || f.outputs.2[3..] != ["PCM", "1", "0"]
+        || f.outputs.3[1..] != ["1", "0"]
+        || f.decoders.len() != 2
+    {
+        return None;
+    }
+    let slot = f
+        .decoders
+        .iter()
+        .position(|d| d[1..] == ["0", "1", "UNKNOWN", "2", "1"])?;
+    if f.decoders[1 - slot] != ["UNKNOWN", "0", "0", "UNKNOWN", "0", "0"] {
+        return None;
+    }
+    (1..=4).find(|&p| driver_index(p).is_ok_and(|i| f.decoders[slot][0] == format!("HDMI_PORT{i}")))
 }
 
 // The management UI can ask an existing owner to retire. It is never a
@@ -96,7 +153,33 @@ fn release_sample(id: u64) -> Result<Quiet> {
 fn quiet_sample(id: u64, release: bool) -> Result<Quiet> {
     let front = foreground()?;
     let (port, hdmi) = quiet_port(&front, release, id)?;
-    let f = Frame::read(port)?;
+    let mut f = Frame::read(port)?;
+    if let Some(source) = stopped_port(&f, &front, release, id) {
+        let audio_events = if f.hdmi[2] == "PCM" {
+            None
+        } else {
+            Some(retained_events(source)?)
+        };
+        // Include the bound input's EDID, decoder slots, output formats,
+        // clocks and underflows in the existing stable-window comparison.
+        f.edid = edid(source)?;
+        f.begin = 0;
+        f.end = 0;
+        f.outputs.0 = 0;
+        check(
+            foreground()? == front && owner()? == id,
+            "changed during release",
+        )?;
+        return Ok(Quiet {
+            front,
+            state: Idle::Silent,
+            underflow: f.underflow()?,
+            offer: f.edid.clone(),
+            first: f.input1.clone(),
+            stopped: Some(Box::new(f)),
+            audio_events,
+        });
+    }
     let state = idle_state(&f, port).ok_or("active decoder")?;
     check(
         f.owner == id
@@ -118,6 +201,8 @@ fn quiet_sample(id: u64, release: bool) -> Result<Quiet> {
         underflow: f.underflow()?,
         offer: f.edid,
         first: f.input1,
+        stopped: None,
+        audio_events: None,
     })
 }
 

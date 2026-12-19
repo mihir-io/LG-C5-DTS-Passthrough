@@ -1,6 +1,6 @@
 {
   "id": "io.mihir.c5dts",
-  "version": "0.1.3",
+  "version": "0.1.7",
   "vendor": "@mihir-io",
   "type": "web",
   "title": "DTS Passthrough",

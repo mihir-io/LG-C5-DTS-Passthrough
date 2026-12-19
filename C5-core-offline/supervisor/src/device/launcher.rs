@@ -159,7 +159,7 @@ fn disable() -> Result<()> {
         Err(_) => Err("cannot verify disabled state"),
     }
 }
-fn prepare(c: Config) -> Result<()> {
+fn prepare(c: Config, after_model: impl FnOnce() -> Result<()>) -> Result<()> {
     let state = store()?;
     let locked = disk(state.lock())?;
     driver::references()?;
@@ -168,6 +168,7 @@ fn prepare(c: Config) -> Result<()> {
     disk(locked.prepare(c, || {
         profile::to_model(true)
             .and_then(|_| model_ok(true))
+            .and_then(|_| after_model())
             .map_err(std::io::Error::other)
     }))
 }
@@ -485,7 +486,7 @@ pub(super) fn dispatch(mode: &str) -> Result<()> {
         ("--c5-launch-test-interruption", []) => trial::interrupt(),
         ("--c5-launch", []) => supervise(),
         ("--c5-launch-owner", []) => owner_main(),
-        ("--c5-launch-arm", [mode, cycle]) => prepare(Config::parse(mode, cycle)?),
+        ("--c5-launch-arm", [mode, cycle]) => prepare(Config::parse(mode, cycle)?, || Ok(())),
         ("--c5-launch-stop", []) => disk(store()?.signal(Request::Stop)),
         ("--c5-launch-disable", []) => disable(),
         ("--c5-launch-retire", []) => restore(&disk(store()?.lock())?),

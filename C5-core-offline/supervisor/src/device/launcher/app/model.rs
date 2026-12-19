@@ -58,7 +58,7 @@ pub(super) fn restore_key(
         "model restoration not confirmed",
     )
 }
-pub(super) fn restore(original: &str) -> std::io::Result<()> {
+pub(super) fn restore(original: &str, refresh: bool) -> std::io::Result<()> {
     let run = || -> Result<()> {
         system()?;
         check(owner()? == 0 && absent()?, "driver still active")?;
@@ -73,6 +73,11 @@ pub(super) fn restore(original: &str) -> std::io::Result<()> {
             },
         )?;
         trace::record(Milestone::ModelRestored);
+        // Restore the saved field first, even if LG's HDMI services are
+        // unavailable. Only repair an eligible live input in the open app.
+        if refresh {
+            standalone::refresh_installed(false)?;
+        }
         Ok(())
     };
     run().map_err(std::io::Error::other)

@@ -48,6 +48,10 @@ function mock(init) {
     if(method==='soundRead') return {data:{settings:{...store.settings},returnPort:2,
       link:!store.unconfirmed&&store.settings.soundOutput==='external_arc'?(store.settings.eArcSupport==='on'?'eARC':'ARC'):null}};
     if(Object.hasOwn(soundOps,method)) {
+      if(store.earcRace && method==='earcOn') {
+        store.settings.soundOutput='tv_speaker';
+        return {data:{ok:false,reason:'sound settings changed'}};
+      }
       const [k,v]=soundOps[method];
       store.writes.push([k,v]);
       if(!store.ignoreChange) store.settings[k]=v;

@@ -1,6 +1,10 @@
 # LG C5 DTS passthrough
 
-Experimental, firmware-specific work on HDMI audio for an LG C5. The project has tested DTS core over Optical, ARC and eARC, and DTS-HD MA over eARC. The [webOS app](C5-core-offline/webos/README.md) has been packaged and launched on the reference C5. Automatic startup currently requires eARC. The [0.1.3 app test](C5-core-offline/supervisor/MANAGEMENT.md#activation-through-the-app-on-the-c5) verified both formats over eARC, restored `TrueHD` and removed the audio software. HDMI profile refresh and safe driver release needed assistance.
+**[Download the v0.1.7 prerelease and read the requirements](https://github.com/mihir-io/LG-C5-DTS-Passthrough/releases/tag/v0.1.7)**
+
+The [webOS app](C5-core-offline/webos/README.md) targets a rooted **LG OLED77C5PUA running webOS 25, firmware 33.31.69**. Automatic startup requires Homebrew Channel, the verified kernel and configuration, and a matching eARC receiver/soundbar. The app checks the TV before installation.
+
+The C5 passed DTS core and DTS-HD MA over eARC in both playback orders. The app refreshed stale input profiles, released its driver and restored `TrueHD` and all four original HDMI profiles before removal. See [hardware results and limitations](C5-core-offline/supervisor/MANAGEMENT.md#version-017-hardware-checks). Earlier lab tests covered DTS core over regular ARC and Optical. This package requires eARC for startup.
 
 * [Rust supervisor](C5-core-offline/supervisor/README.md) and [validation notes](C5-core-offline/supervisor/VALIDATION.md)
 * [Upstream C audio module and attribution](upstream/README.md)
@@ -12,4 +16,4 @@ Experimental, firmware-specific work on HDMI audio for an LG C5. The project has
 
 Run `cargo test --locked` from the supervisor directory on Linux. The tests bundled with the crate use no live devices. The original Python implementation, laptop test scripts and raw lab captures remain local for comparison. No Python runtime is required on the TV.
 
-Do not run live experiments on another TV or software build. They can interrupt audio and video. A temporary LG model setting touches flash and power loss can interrupt rollback. No keys, passwords, device backups, firmware, binaries, media or private capture logs are supplied.
+The audio software changes a saved HDMI setting and loads a kernel module. Review the risks and recovery instructions before enabling it. Stop playback and use **Manage → Restore TV and uninstall** before deleting the control app. Removing the IPK alone can leave the startup job and setting behind. Git contains the project sources. The release provides the ARM IPK, checksums and matching module source archive. No LG firmware or recordings are included.

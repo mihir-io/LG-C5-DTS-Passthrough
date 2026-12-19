@@ -20,6 +20,11 @@ function soundChecklist({dialog,button,icon,badge,txt,escape,working,focus,dismi
     i===2&&optical(data)?'Optical carries DTS core without eARC.':rows[i][2];
   const current=(row,data)=>row[3].find(([v])=>v===data.settings[row[0]]);
   const same=(a,b)=>rows.every(([k])=>a.settings[k]===b.settings[k]);
+  const changed=(data,i)=>{
+    if(i===2 && data.settings.soundOutput==='tv_speaker') {
+      show(data,0,'The TV switched to TV Speaker. Check Sound Out before changing eARC again.');
+    } else show(data,i,'Settings changed. Review the current values before trying again.');
+  };
   const read=async()=>{
     const data=await request('soundRead');
     if(!data.settings) throw Error('settings read failed');
@@ -32,7 +37,7 @@ function soundChecklist({dialog,button,icon,badge,txt,escape,working,focus,dismi
     try {
       let state=await read(),message='';
       if(applying) {
-        if(!same(action.before,state)) message='Settings changed. Review the current values before trying again.';
+        if(!same(action.before,state)) return changed(state,i);
         else if(document.hidden) message='Return to the app to change a setting.';
         else {
           working('Updating sound setting','Waiting for the TV to confirm');
@@ -48,6 +53,11 @@ function soundChecklist({dialog,button,icon,badge,txt,escape,working,focus,dismi
       }
       show(state,i,message);
     } catch(e) {
+      // The native preflight declined before writing. Only reread here.
+      // A post-write error still needs explicit verification by the user.
+      if(attempted && e.message==='sound settings changed' && !document.hidden) {
+        try {return changed(await read(),i);} catch(_) { /* offer a manual refresh */ }
+      }
       dialog(attempted?'Change unconfirmed':'Couldn’t read settings',
         txt(human(e.message))+txt(attempted?'Refresh to check the saved value. The app won’t repeat the change.':'You can also check Sound in TV Settings.'),
         [['Close',dismiss],['Refresh',()=>review(i)]]);
@@ -63,6 +73,7 @@ function soundChecklist({dialog,button,icon,badge,txt,escape,working,focus,dismi
     const changes=row[3].filter(x=>x!==value);
     const buttons=changes.map(option=>[option[1],()=>review(i,{before:data,choice:option}),'primary']);
     const help=i===0?'Changing Sound Out can switch speakers. Lower the volume first.':
+      i===2&&value[0]==='on'&&data.settings.soundOutput==='external_arc'?'Turning off eARC may switch Sound Out to TV Speaker. Lower the volume first.':
       i<3?'This may interrupt audio or change which formats your player can send.':
       returnInput(data,i)?'If this happens, select HDMI (ARC) Device again in Sound Out.':
       'Playback may pause while the player reconnects.';
