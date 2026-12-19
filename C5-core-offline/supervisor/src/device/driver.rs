@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+pub(super) mod idle;
 const DRIVER: &str = "earc_route-5.4.ko";
 const IMAGE: &str = "3781a20533591f38c6e2565b89db7c4bd36d368e19b2c532d1afe850b2b7c438";
 // Pinned after the eight stock ELF verifications. Require exact files on this
@@ -301,7 +302,7 @@ fn one<'a>(rows: &[&'a str], key: &str) -> Result<&'a str> {
     check(lines.next().is_none(), "ambiguous audio evidence")?;
     Ok(x)
 }
-fn diagnostic(events: &[String], enhanced: bool) -> Result<String> {
+fn audit_rows(events: &[String]) -> Result<Vec<&str>> {
     let rows = driver_rows(events);
     check(
         rows.last() == Some(&"audit complete; unloading")
@@ -329,15 +330,22 @@ fn diagnostic(events: &[String], enhanced: bool) -> Result<String> {
     ] {
         one(&rows, key)?;
     }
-    let decoder = one(&rows, "hdmi adec1 codec@")?;
-    let clock = one(&rows, "clock3 ready=1 enabled=1 ")?;
-    let output = one(&rows, "output3 type=3 codec=0 channels=2 rate=48000 ")?;
     check(
         one(&rows, "hdmi adec table=")?.ends_with("stride=96 codec=+20 open=+8 started=+10")
             && one(&rows, "hdmi cb_output_status=")?.contains(" shape=1 ")
             && one(&rows, "hdmi cb_output_status=")?.contains(" bound=4 hd-supported=")
-            && one(&rows, "hdmi cb name-load=")?.ends_with("entries=6")
-            && decoder.contains("=1 open@")
+            && one(&rows, "hdmi cb name-load=")?.ends_with("entries=6"),
+        "wrong HDMI diagnostic",
+    )?;
+    Ok(rows)
+}
+fn diagnostic(events: &[String], enhanced: bool) -> Result<String> {
+    let rows = audit_rows(events)?;
+    let decoder = one(&rows, "hdmi adec1 codec@")?;
+    let clock = one(&rows, "clock3 ready=1 enabled=1 ")?;
+    let output = one(&rows, "output3 type=3 codec=0 channels=2 rate=48000 ")?;
+    check(
+        decoder.contains("=1 open@")
             && decoder.contains("=1 started@")
             && decoder.ends_with("=1")
             && one(&rows, "initial eARC nonpcm=0 rate=48000 channels=2 ")?.contains(" acmod=")
@@ -350,7 +358,10 @@ fn diagnostic(events: &[String], enhanced: bool) -> Result<String> {
             }),
         "wrong PCM diagnostic",
     )?;
-    let original = one(&rows, "hdmi gate stock(returns 0) ")?
+    original_state(&rows)
+}
+fn original_state(rows: &[&str]) -> Result<String> {
+    let original = one(rows, "hdmi gate stock(returns 0) ")?
         .split_once(" words=")
         .ok_or("stock evidence")?
         .1;
@@ -405,6 +416,15 @@ pub(super) fn active(
     work: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     let f = stable_pcm(enhanced, 0)?;
+    with_driver(original, |id| {
+        check(
+            stable_pcm(enhanced, id)?.underflow()? == f.underflow()?,
+            "PCM changed on activation",
+        )?;
+        work()
+    })
+}
+fn with_driver(original: &str, work: impl FnOnce(u64) -> Result<()>) -> Result<()> {
     let start = now();
     let load = insert(true);
     let inserted = load.is_ok();
@@ -451,11 +471,7 @@ pub(super) fn active(
                 .all(|k| c[*k] == 0),
             "initial driver scope",
         )?;
-        check(
-            stable_pcm(enhanced, id)?.underflow()? == f.underflow()?,
-            "PCM changed on activation",
-        )?;
-        work()
+        work(id)
     })();
     if !inserted {
         check(owned(&log(start)?), "activation not attributable")?;

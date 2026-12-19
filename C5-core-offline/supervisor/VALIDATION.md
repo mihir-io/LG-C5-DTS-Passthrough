@@ -10,6 +10,8 @@ The verifier checks the expected actions, output formats, update counts and term
 
 ## Native C5 experiments
 
+The [idle initialization test and startup ordering analysis](IDLE-STARTUP.md) cover the no-signal case separately from the PCM and encoded playback trials.
+
 The same static Rust executable ran the controller and its independent guard processes. Preflight compared the firmware, stock module digests, audio driver and HDMI state. The read-only inspection, compatibility rehearsal, self-unloading diagnostic and active PCM control passed. The guard exercise covered release, closed control pipe, heartbeat expiry, malformed message and absolute expiry with continuing heartbeats.
 
 The following results use the C5's driver callbacks, carrier and decoder status, steady output checks and independent source readbacks. They establish TV-side behavior. No one listened to these silent clips or independently inspected the Yamaha display during this migration.

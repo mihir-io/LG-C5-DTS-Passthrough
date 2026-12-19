@@ -55,6 +55,22 @@ struct Snapshot {
     taint: u64,
 }
 fn receiver() -> Result<(bool, Value)> {
+    receiver_on("1")
+}
+fn selected_template<'a>(front: &str, templates: &[&'a str]) -> Result<&'a str> {
+    let index = match front {
+        "1" => 0,
+        "2" => 1,
+        "3" => 2,
+        "4" => 3,
+        _ => return Err("no selected HDMI template"),
+    };
+    templates
+        .get(index)
+        .copied()
+        .ok_or("missing selected template")
+}
+fn receiver_on(front: &str) -> Result<(bool, Value)> {
     let s = luna("state", json!({}))?;
     let a = luna("info", json!({}))?;
     let enhanced = match s["arcActivation"].as_str() {
@@ -102,7 +118,10 @@ fn receiver() -> Result<(bool, Value)> {
         )?;
         templates.push(r["SADs"].as_str().ok_or("audio descriptors")?);
     }
-    check(a["earcSADs"] == templates[0], "sink template")?;
+    check(
+        a["earcSADs"] == selected_template(front, &templates)?,
+        "sink template",
+    )?;
     Ok((
         enhanced,
         json!({"port":a["arcHDMIPort"],"templates":templates,"caps":caps,"profile":s["arcProfile"],"activation":s["arcActivation"],"capabilities":s["earcCapability"]}),
@@ -127,10 +146,17 @@ fn baseline_links(enhanced: bool) -> [&'static str; 4] {
 }
 impl Snapshot {
     fn read() -> Result<Self> {
+        Self::capture(false)
+    }
+    fn capture(selected: bool) -> Result<Self> {
         let start = now();
         let front = foreground()?;
         let id = owner()?;
-        let (enhanced, receiver) = receiver()?;
+        let (enhanced, receiver) = if selected {
+            receiver_on(&front)?
+        } else {
+            receiver()?
+        };
         let r = Self {
             enhanced,
             front,
@@ -350,6 +376,9 @@ pub(super) fn run(mode: &str) -> Result<()> {
         "--c5-edid-release" => standalone::release_guard(true),
         "--c5-edid-dry-release" => standalone::release_guard(false),
         "--c5-inspect" => inspect(),
+        "--c5-idle-check" => driver::idle::prepare(),
+        "--c5-idle-test" => driver::idle::trial(),
+        "--c5-idle-guard" => driver::idle::hold(),
         "--c5-optical-guard" => optical::watchdog(),
         "--c5-optical-route-guard" => optical::route_guard(),
         "--c5-optical-dts" => optical::probe(None),
@@ -390,6 +419,18 @@ pub(super) fn run(mode: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn select_template_by_hdmi_socket() {
+        let templates = ["front", "return", "pc", "empty"];
+        for (index, name) in templates.iter().enumerate() {
+            assert_eq!(
+                selected_template(&(index + 1).to_string(), &templates),
+                Ok(*name)
+            );
+        }
+        assert!(selected_template("4", &templates[..3]).is_err());
+        assert!(selected_template("home", &templates).is_err());
+    }
     #[test]
     fn edid_parser() {
         let mut b = [0u8; 256];

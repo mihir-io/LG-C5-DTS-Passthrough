@@ -11,7 +11,8 @@ const LIMITED: &str = "290957071507503d04c0";
 const DIRECT: &str = "26095707150750";
 const WIDE: &str = "2c0957071507503d1ec05f7e07";
 const NEW2: &str = "51ef42c97d22131562db44fb9dcb623c2edeb9749f3221033bc794056a9757e5";
-const REDUCED3: &str = "08cd84dc0e43740cb014213995a46cb130e30e083e9f15ff593089e5e699f415";
+pub(super) const REDUCED3: &str =
+    "08cd84dc0e43740cb014213995a46cb130e30e083e9f15ff593089e5e699f415";
 const SECOND: &str = "320f7f071507505706003d1ec05f7e07670400";
 
 pub(super) fn launch(port: u8) -> Result<()> {
