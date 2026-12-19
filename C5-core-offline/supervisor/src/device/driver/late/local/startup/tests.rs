@@ -1,4 +1,14 @@
 use super::*;
+#[cfg(feature = "event-startup")]
+#[test]
+fn older_request_survives_polling_but_not_a_real_stream_boundary() {
+    let mut l = Listener::new(Policy::FirstStream);
+    let dts = input("DTS", "48000");
+    assert_eq!(l.poll(70_000_000, &dts), Some((Some(48), 0)));
+    assert_eq!(l.poll(700_000_000, &dts), Some((Some(48), 0)));
+    assert!(l.poll(701_000_000, &input("NO_AUDIO", "0")).is_none());
+    assert_eq!(l.poll(730_000_000, &dts), Some((Some(48), 701_000_000)));
+}
 fn input(codec: &str, rate: &str) -> [String; 6] {
     let (n, cts) = match codec {
         "DTS_HD" => ("20736", "468750"),

@@ -1,6 +1,7 @@
 //! One audio retry with no workstation replies. The short lab wrapper
 //! owns the temporary model/EDID. The retry itself changes neither.
 use super::*;
+mod continuity;
 mod endurance;
 mod evidence;
 mod first;
@@ -46,6 +47,7 @@ pub(super) struct Proof {
     link: Link,
     after: u64,
     rejected: u64,
+    request: Option<continuity::Request>,
     n: String,
     cts: u64,
 }
@@ -57,8 +59,12 @@ fn selected(s: &Snapshot) -> Result<usize> {
         .ok_or("no active HDMI socket")
 }
 impl Proof {
+    pub(super) fn event_driven(&self) -> bool {
+        self.request.is_some()
+    }
+
     fn detect(s: &Snapshot, after: u64) -> Result<Self> {
-        let proof = Self::read(s, after)?;
+        let proof = Self::read(s, after, false)?;
         check(
             now()
                 .checked_sub(proof.rejected)
@@ -69,15 +75,21 @@ impl Proof {
     }
     // Only launcher startup may qualify a read against a previously
     // captured, still-live rejection. Other callers must use detect.
-    fn read(s: &Snapshot, after: u64) -> Result<Self> {
+    fn read(s: &Snapshot, after: u64, use_events: bool) -> Result<Self> {
         let port = selected(s)?;
         let f = Frame::read(port)?;
         let sig = classify(&f).ok_or("no live DTS")?;
         let slot = slot_for(&f, s, port, 0, sig).ok_or("ambiguous binding")?;
         check(stopped(&f, slot), "already started or not muted")?;
         let lines = command("dmesg", &[], 2)?;
-        let rejected = rejection_time(&lines, after, now(), pid(s)?, slot, sig.code)
-            .ok_or("no fresh LG rejection")?;
+        let request = use_events
+            .then(|| continuity::capture(&lines, after, &s.services, port, slot, sig.code))
+            .transpose()?;
+        let rejected = match request {
+            Some(req) => req.failed,
+            None => rejection_time(&lines, after, now(), pid(s)?, slot, sig.code)
+                .ok_or("no fresh LG rejection")?,
+        };
         let proof = Self {
             port,
             slot,
@@ -85,6 +97,7 @@ impl Proof {
             link: Link::read(port)?,
             after,
             rejected,
+            request,
             n: f.hdmi[4].clone(),
             cts: f.hdmi[5].parse().map_err(|_| "clock")?,
         };
@@ -117,11 +130,25 @@ impl Proof {
     }
     fn fresh(&self, s: &Snapshot) -> Result<()> {
         let d = command("dmesg", &[], 2)?;
+        if self.request.is_some() {
+            return self.same_request(&d, s);
+        }
         check(
             rejection_time(&d, self.after, now(), pid(s)?, self.slot, self.sig.code)
                 == Some(self.rejected),
             "LG decoder generation changed",
         )
+    }
+    fn same_request(&self, log: &str, s: &Snapshot) -> Result<()> {
+        let current = continuity::capture(
+            log,
+            self.after,
+            &s.services,
+            self.port,
+            self.slot,
+            self.sig.code,
+        )?;
+        check(self.request == Some(current), "HDMI request changed")
     }
     fn sample_link(&self, s: &Snapshot, id: u64) -> Result<(u64, Link)> {
         let t = now();
@@ -183,11 +210,15 @@ impl Proof {
     pub(super) fn playback(&self, s: &Snapshot, id: u64) -> Result<()> {
         let (a, b) = self.advancing(s, id, || Ok(()))?;
         let log = command("dmesg", &[], 2)?;
-        check(
-            evidence::latest_pair(&log, self.after, now(), pid(s)?, self.slot, self.sig.code)
-                == Some(self.rejected),
-            "LG decoder generation changed during playback",
-        )?;
+        if self.request.is_some() {
+            self.same_request(&log, s)?;
+        } else {
+            check(
+                evidence::latest_pair(&log, self.after, now(), pid(s)?, self.slot, self.sig.code)
+                    == Some(self.rejected),
+                "LG decoder generation changed during playback",
+            )?;
+        }
         self.report_progress("complete", a, b)
     }
     fn report_progress(&self, phase: &str, a: Link, b: Link) -> Result<()> {
@@ -197,7 +228,7 @@ impl Proof {
         )
     }
     fn ticket(&self, s: &Snapshot) -> Result<String> {
-        Ok(sha(serde_json::to_string(&(
+        let mut bytes = serde_json::to_vec(&(
             s,
             self.port,
             self.slot,
@@ -206,8 +237,11 @@ impl Proof {
             &self.n,
             self.link.generation,
         ))
-        .map_err(|_| "audio identity")?
-        .as_bytes()))
+        .map_err(|_| "audio identity")?;
+        if let Some(req) = self.request {
+            serde_json::to_writer(&mut bytes, &req).map_err(|_| "request identity")?;
+        }
+        Ok(sha(&bytes))
     }
 }
 

@@ -17,6 +17,7 @@ pub(super) struct Opening {
     seen: u64,
     awake: u64,
     rejected: u64,
+    request: Option<continuity::Request>,
     services: Value,
     port: usize,
     slot: usize,
@@ -42,16 +43,25 @@ impl Opening {
         check(stopped(&frame, slot) && absent()?, "initial decoder busy")?;
         let log = command("dmesg", &[], 2)?;
         let seen = now();
-        let rejected = rejection_time(
-            &log,
-            history(0, seen),
-            seen,
-            evidence::service_pid(&services)?,
-            slot,
-            hint.code,
-        )
-        .ok_or("missing initial rejection")?;
-        check(fresh_at(rejected, seen), "late first observation")?;
+        let request = cfg!(feature = "event-startup")
+            .then(|| continuity::capture(&log, 0, &services, port, slot, hint.code))
+            .transpose()?;
+        let rejected = if let Some(req) = request {
+            check(req.failed <= seen, "event in future")?;
+            req.failed
+        } else {
+            let t = rejection_time(
+                &log,
+                history(0, seen),
+                seen,
+                evidence::service_pid(&services)?,
+                slot,
+                hint.code,
+            )
+            .ok_or("missing initial rejection")?;
+            check(fresh_at(t, seen), "late first observation")?;
+            t
+        };
         #[cfg(feature = "boot-lab")]
         {
             eprintln!("initial {}", seen - rejected);
@@ -61,6 +71,7 @@ impl Opening {
             seen,
             awake: standby::awake(),
             rejected,
+            request,
             services,
             port,
             slot,
@@ -75,6 +86,7 @@ impl Opening {
 
     fn matches(&self, s: &Snapshot, p: &Proof, elapsed: u64) -> bool {
         self.rejected == p.rejected
+            && self.request == p.request
             && self.port == p.port
             && self.slot == p.slot
             && self.services == s.services
@@ -94,13 +106,15 @@ fn fresh_at(rejected: u64, at: u64) -> bool {
 }
 
 pub(super) struct Deadline {
-    end: u64,
+    // Event-based candidates must prove the same request at every step.
+    // They keep the suspend guard without expiring by request age.
+    end: Option<u64>,
     anchor: Option<(u64, u64)>,
 }
 
 impl Deadline {
     pub(super) fn valid(&self, at: u64, awake: u64) -> bool {
-        at < self.end
+        self.end.is_none_or(|end| at < end)
             && self.anchor.is_none_or(|(seen, running)| {
                 at.checked_sub(seen)
                     .zip(awake.checked_sub(running))
@@ -123,12 +137,32 @@ fn limit(rejected: u64, at: u64, awake: u64, anchor: Option<(u64, u64)>) -> Resu
     } else {
         normal
     };
-    let deadline = Deadline { end, anchor };
+    let deadline = Deadline {
+        end: Some(end),
+        anchor,
+    };
     check(
         at >= rejected && deadline.valid(at, awake),
         "old decoder event",
     )?;
     Ok(deadline)
+}
+
+fn session_guard(
+    rejected: u64,
+    at: u64,
+    awake: u64,
+    anchor: Option<(u64, u64)>,
+) -> Result<Deadline> {
+    let guard = Deadline {
+        end: None,
+        anchor: Some(anchor.unwrap_or((at, awake))),
+    };
+    check(
+        at >= rejected && guard.valid(at, awake),
+        "changed boot session",
+    )?;
+    Ok(guard)
 }
 
 pub(super) fn deadline(
@@ -147,12 +181,30 @@ pub(super) fn deadline(
         }
         _ => None,
     };
-    limit(p.rejected, at, standby::awake(), anchor)
+    let awake = standby::awake();
+    if let Some(req) = p.request {
+        check(req.failed == p.rejected, "different failed Start")?;
+        return session_guard(p.rejected, at, awake, anchor);
+    }
+    limit(p.rejected, at, awake, anchor)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn event_guard_preserves_suspend_and_clock_checks_on_late_boot() {
+        let rejected = 18_675_813;
+        let seen = 32_647_396;
+        let at = 36_560_555;
+        let anchor = Some((seen, seen));
+        assert!(limit(rejected, at + 200_000, at + 200_000, anchor).is_err());
+        let d = session_guard(rejected, at + 200_000, at + 200_000, anchor).unwrap();
+        assert!(d.valid(at + 600_000_000, at + 600_000_000));
+        assert!(!d.valid(at + 600_000_000, at + 599_000_000));
+        assert!(!d.valid(seen - 1, seen - 1));
+        assert!(session_guard(rejected, rejected - 1, rejected - 1, None).is_err());
+    }
     #[test]
     fn boot_history_covers_every_eligible_pair_even_after_log_rotation() {
         let seen = 30_990_000;
@@ -317,6 +369,7 @@ mod tests {
                 seen: 31_060_000,
                 awake: 31_060_000,
                 rejected: 18_027_837,
+                request: None,
                 services: s.services.clone(),
                 port: 3,
                 slot: 0,
@@ -334,6 +387,7 @@ mod tests {
                 },
                 after: 14_000_000,
                 rejected: a.rejected,
+                request: None,
                 n: "5184".into(),
                 cts: 468750,
             };

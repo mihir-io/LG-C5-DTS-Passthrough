@@ -2,6 +2,38 @@
 
 **Development implementation for the C5 on 33.31.69.** Both launcher policies ran on a real C5 in [one-use startup trials](#one-use-launcher-on-the-actual-c5). The startup package was removed after testing. A recurring installation and automatic shutdown handoff are still unverified.
 
+## Event-based startup under evaluation
+
+Cargo feature `event-startup` selects the request and route checks described here. It has been evaluated offline. The default remains the [hardware-tested policy](https://github.com/mihir-io/LG-C5-DTS-Passthrough/commit/e46335702d97efc12b36b93b9042cd5e42333c82). The feature applies to both loading preferences and is separate from `boot-lab`. It does not add an installer or arm the launcher.
+
+### Proving the request is still current
+
+The [event reader](src/device/driver/late/local/continuity.rs) reconstructs the following ordered sequence from LG's kernel log.
+
+1. The active external-input service reports the selected HDMI port changing to type 4 for core or 202 for HD. The physical socket maps to the measured C5 driver index. Service activation must precede the signal.
+2. LG rejects codec 48 or 51, respectively. The observed dynamic range control message may precede that rejection.
+3. The same service thread reports a failed Start on the expected decoder slot. A later decoder operation by the service or a changed HDMI mode invalidates this request, even when the next request uses the same codec and slot.
+
+Each process builds its own identity from the service generation, port, slot, codec, event timestamps and task IDs. The controller and owner must agree. The live checks still require the input, receiver, EDID, decoder state and advancing audio and video packet counters to agree. Each retry operation rechecks the retained request. Truncation that removes the sequence, an observed log gap or an intervening transition blocks that request. There is no fallback to the age test when event mode is enabled.
+
+The event path compares service activation and kernel event timestamps only on the qualified boot path with no recorded kernel suspend and consistent boot and monotonic clocks. It cannot establish continuity through deep suspend. A log can also rotate before the first observation. The parser tests with long simulated delays preserve the events explicitly. Real log retention remains a separate question.
+
+### What still uses a timer
+
+| Decision | Hardware-tested default | Event-based candidate |
+| --- | --- | --- |
+| Identify a rejected request | Pair the errors within 150 ms, require initial observation before 14 s of age | Require the ordered HDMI, codec and slot events from the same live service |
+| Load and retry | Startup verification bounded by 18 s, individual writes require the original request within 22 s | Revalidate the same request and current signal. No age cutoff on that request |
+| Decide on route refresh | Check stable fallback or wait up to 1.25 s before examining the route | Confirm the same muted fallback with progressing HDMI packets. A partial routing event forbids refresh |
+| Verify output | Wait 950 ms before the observation series | Require an active unmuted decoder, passthrough and the matching eARC callback before observing stability |
+| Communication, stalls and removal | Bounded command and process waits, packet sampling, callback correlation and quiet retirement | Same protections. A 3 s route or output timeout stops the operation. Expiry cannot trigger a write |
+
+The mixer still requires a current snapshot less than 350 ms old and a retry within 11 seconds of **beginning the recovery operation**. Neither limits how late a source can start playing. The 25 s heartbeat detects an unresponsive peer. The 2.1 s quiet interval protects driver removal. The 140 s automatic stop applies only to the one-use test harness.
+
+The regression suite includes retained LG event rows from core and MA startup, the core link interruption and reacquisition, and simulated delays through 600 s. Negative cases cover changed slots, ports, threads, service restarts, truncated history, malformed or superseded events, sleep and partial routing. The old recording replay exercises playback decisions separately from these new startup tests. On-device qualification should first compare the two observers with insertion disabled, then use a guarded late start and confirm the original audio path after removal.
+
+The event build passed 161 native and 159 ARM unit tests under the lab configuration. The default build passed 160 native unit tests. Clippy passed with and without the feature. Both playback builds reproduced the 2,249 decisions and rejected all 34 fault injections. Separately, the Rust output checker matched the five captured eARC sequences from boot, later playback and wake. For each sequence it rejected the wrong slot, omission of any of the three events, duplicate acceptance and a mismatched callback interval. Those checks used recorded events and did not activate a driver.
+
 ## What starts
 
 One executable serves two processes. The controller observes the active source and performs a single verified audio retry if LG already rejected it. A separate owner runs from a verified RAM copy, holds the installation lock and is the only process in the launcher that can insert or retire the driver. The controller can send a candidate digest, confirmation and heartbeats. It cannot supply an insertion command, address, mixer value or new timeout.

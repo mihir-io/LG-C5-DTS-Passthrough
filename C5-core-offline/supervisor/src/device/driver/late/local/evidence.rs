@@ -70,7 +70,7 @@ pub(super) fn service_pid(services: &Value) -> Result<u32> {
         .ok_or("HDMI service PID")
 }
 
-fn caller(line: &str) -> Option<(u32, u32)> {
+pub(super) fn caller(line: &str) -> Option<(u32, u32)> {
     let (a, b) = line.split_once('(')?.1.split_once(')')?.0.split_once(':')?;
     Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
 }

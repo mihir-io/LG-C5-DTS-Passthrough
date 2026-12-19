@@ -164,10 +164,15 @@ fn identify(policy: Policy, after: u64, opening: Option<Opening>) -> Result<Cand
     let input = Frame::input()?;
     if let Some(sig) = first::hint(&input) {
         let s = Snapshot::capture(true)?;
-        let floor = opening
-            .as_ref()
-            .map_or_else(|| opening::history(after, now()), |v| v.history(after));
-        let p = Proof::read(&s, floor)?;
+        let events = cfg!(feature = "event-startup");
+        let floor = if events {
+            after
+        } else {
+            opening
+                .as_ref()
+                .map_or_else(|| opening::history(after, now()), |v| v.history(after))
+        };
+        let p = Proof::read(&s, floor, events)?;
         check(p.sig.code == sig.code, "changed format")?;
         let deadline = opening::deadline(opening.as_ref(), &s, &p, now())?;
         // At boot LG may still be publishing the DTS profile. Decline the
@@ -220,6 +225,7 @@ impl Listener {
         }
         let hint = self.window.poll(t, input);
         let floor = match hint {
+            Some(_) if cfg!(feature = "event-startup") => self.window.boundary(),
             Some((_, floor)) => floor,
             None if first::hint(input).is_some() || self.policy == Policy::FirstStream => {
                 return None

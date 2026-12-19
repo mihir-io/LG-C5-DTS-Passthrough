@@ -342,6 +342,36 @@ struct Attempt<'a> {
     base: &'a Snapshot,
     since: u64,
 }
+#[derive(PartialEq, Eq, Debug)]
+enum RouteState {
+    Waiting,
+    Fallback,
+    Routing,
+    Accepted,
+}
+
+fn route_state(c: &crate::Stats, stable_fallback: bool) -> Result<RouteState> {
+    check(
+        c["gate_open"] == 1
+            && c["app_route"] == 0
+            && c["input_starts"] <= 1
+            && c["hd_status_accepts"] <= 1,
+        "changed retry route",
+    )?;
+    Ok(
+        match (
+            c["input_starts"],
+            c["calls_matched"],
+            c["hd_status_accepts"],
+        ) {
+            (1, 0, 0) if stable_fallback => RouteState::Fallback,
+            (_, 0, 0) => RouteState::Waiting,
+            (1, 1.., 1) => RouteState::Accepted,
+            _ => RouteState::Routing,
+        },
+    )
+}
+
 impl Attempt<'_> {
     fn port(&self) -> usize {
         match self.proof {
@@ -470,6 +500,26 @@ impl Attempt<'_> {
     }
     fn await_route(&self) -> Result<()> {
         let start = now();
+        if let Evidence::Tv(p) = self.proof {
+            if p.event_driven() {
+                // Wait for LG's own route or corroborate the muted fallback
+                // on both sides of advancing audio and video packets. A
+                // timeout alone must never trigger an output refresh.
+                while now().saturating_sub(start) < 3_000_000 {
+                    let fallback = if let Some(before) = self.fallback()? {
+                        p.progress(self.base, self.id, "route pending")?;
+                        self.fallback()? == Some(before)
+                    } else {
+                        false
+                    };
+                    if route_state(&counters()?, fallback)? != RouteState::Waiting {
+                        return Ok(());
+                    }
+                    sleep(45);
+                }
+                return Err("no route or confirmed muted fallback");
+            }
+        }
         if matches!(self.proof, Evidence::Tv(_)) {
             if let Some(under) = self.fallback()? {
                 sleep(150);
@@ -480,6 +530,33 @@ impl Attempt<'_> {
         }
         sleep(1250_u64.saturating_sub((now() - start) / 1000));
         Ok(())
+    }
+    fn await_output(&self) -> Result<()> {
+        if !matches!(self.proof, Evidence::Tv(p) if p.event_driven()) {
+            sleep(950);
+            return Ok(());
+        }
+        let start = now();
+        while now().saturating_sub(start) < 3_000_000 {
+            let f = self.frame()?;
+            if route_state(&counters()?, false)? == RouteState::Accepted
+                && f.decoders[self.slot][1..3] == ["1", "0"]
+                && f.outputs.2[3] == "Pass-Through"
+                && crate::output::verify(
+                    &log(self.since)?,
+                    self.since,
+                    now(),
+                    self.sig.name,
+                    self.slot,
+                    true,
+                )
+                .is_ok()
+            {
+                return Ok(());
+            }
+            sleep(45);
+        }
+        Err("no matching unmuted eARC output")
     }
     fn work(&self) -> Result<()> {
         let f = self.after_load()?;
@@ -497,7 +574,7 @@ impl Attempt<'_> {
                 self.perform(Action::Refresh)?;
             }
         }
-        sleep(950);
+        self.await_output()?;
         let mut under = None;
         for i in 0..8 {
             let f = self.frame()?;
@@ -709,6 +786,39 @@ pub(in crate::device) fn trial() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn route_requires_evidence_and_never_refreshes_a_partial_acceptance() {
+        let mut c = crate::Stats::from([
+            ("input_starts".into(), 0),
+            ("calls_matched".into(), 0),
+            ("hd_status_accepts".into(), 0),
+            ("gate_open".into(), 1),
+            ("app_route".into(), 0),
+        ]);
+        assert_eq!(route_state(&c, true).unwrap(), RouteState::Waiting);
+        c.insert("input_starts".into(), 1);
+        assert_eq!(route_state(&c, false).unwrap(), RouteState::Waiting);
+        assert_eq!(route_state(&c, true).unwrap(), RouteState::Fallback);
+        for (matched, accepted, expected) in [
+            (1, 0, RouteState::Routing),
+            (0, 1, RouteState::Routing),
+            (2, 1, RouteState::Accepted),
+        ] {
+            c.insert("calls_matched".into(), matched);
+            c.insert("hd_status_accepts".into(), accepted);
+            assert_eq!(route_state(&c, true).unwrap(), expected);
+        }
+        for (key, value) in [
+            ("input_starts", 2),
+            ("hd_status_accepts", 2),
+            ("gate_open", 0),
+            ("app_route", 1),
+        ] {
+            let mut bad = c.clone();
+            bad.insert(key.into(), value);
+            assert!(route_state(&bad, true).is_err());
+        }
+    }
     #[test]
     fn never_cross_another_slot_or_format() {
         let sig = signal(false);
