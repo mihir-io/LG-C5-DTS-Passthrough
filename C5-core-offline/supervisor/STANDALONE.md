@@ -2,6 +2,12 @@
 
 On firmware 33.31.69, LG's own generator can supply the DTS core and DTS-HD descriptors for the measured eARC setup. The [native playback trial](src/device/standalone/native.rs) checks the actual EDID on each socket and accepts a matching profile without writing it again. This avoids manual per-input publication and service restarts. The earlier experiment with LG's external input manager (EIM) is still available separately.
 
+## Recovering a stream already in progress
+
+The [late-loading worker](DECODER-RETRY.md#standalone-recovery-on-a-running-tv) handles a different point in playback. The source has already read a DTS-capable offer and LG has already rejected a decoder request. The worker checks the installed profile and retries the audio path using TV-local evidence. It makes no EDID or model writes. The temporary experiment around it publishes a known offer on one socket so the source can start with the driver absent.
+
+Saving `TrueHD+dts` while the feature is enabled could let LG offer DTS before the worker runs. The model value alone cannot establish the first EDID a source actually reads. It also cannot force a player to replace an existing PCM track. Cold power-on, resume, disabling the feature and handling an unavailable driver remain separate validation steps.
+
 ## What runs on the TV
 
 The [Rust observer](src/device/standalone.rs) reads LG's foreground, digital sound output, per-input audio choices, HDMI 5 V lines, receiver capabilities, HDMI service records and driver EDIDs. It derives the return port at runtime. Its observation of a live HDMI transport requires an input clock and the matching audio output. It cannot confirm that an external receiver decoded a stream.

@@ -144,8 +144,55 @@ Time until the first audible sound and lip sync during sustained playback are di
 
 The source rendered 2,519 frames and its hardware sample position advanced throughout both streams. Each run produced a single bypass match and matching accepted status. The original `TrueHD` model, both configuration database hashes, the saved EDID cache and all four input profiles were verified after cleanup. HDMI 1 resumed unmuted PCM. The module was absent, with zero DSP resets and zero restarts for the six monitored services.
 
+## Standalone recovery on a running TV
+
+The second experiment starts a fresh copy of the [Rust supervisor](src/device/driver/late/local.rs) **after LG has refused the stream**. Standard input is closed. The workstation starts playback, observes the source and stops it after the measurement. It cannot approve the next audio operation. No playback request, seek or track change is needed between the rejection and the recovered output.
+
+| Component | Responsibility |
+|---|---|
+| Temporary test setup | Check the original configuration, arm a separate cleanup process, change the model through LG's API and publish a measured EDID on just the test input. Wait for the first failed request before starting the worker. |
+| One-shot worker | Independently identify the live input, receiver, offer, slot, clock and failed LG request. Refuse an unexpected identity. Run at most one decoder retry. |
+| Driver owner | Independently check the same failure and image. Audit, load and later release the driver. Enforce an expiry even if the worker disappears. |
+| Cleanup process | Wait until the driver is absent. Restore only the recognized model and EDID changes. Verify the configuration databases, EDID cache, services and all input profiles. |
+
+### What qualifies as a live rejection?
+
+1. The foreground HDMI input is connected, carries the measured DTS offer, uses bitstream input and has a confirmed compatible eARC return route in Pass Through. The return port cannot serve as the source.
+2. The hardware reports a live HDMI audio clock with DTS at 48 kHz or DTS-HD at 192 kHz. Exactly one connected decoder for that port is stopped, muted and unassigned. The other decoder is idle. A second mixer read checks ownership.
+3. The current HDMI service logged an unsupported codec followed by a failed start on the same task for that slot within 150 ms. The worker admits a failure less than 14 seconds old at detection. Later LG decoder operations invalidate the pair. Missing log coverage also blocks recovery.
+4. HDMI Audio and AVI InfoFrame counters must both advance. The worker checks the clock and watches for format changes, loss of clock, mute and PLL relock across the attempt. It repeats the checks before selection, start and any output reevaluation.
+
+The [local evidence checks](src/device/driver/late/local/evidence.rs) establish current transport activity. InfoFrames alone cannot establish audio payload progress or prove what a receiver played. The independent source observations and the C5's output callback supply separate evidence. A successful trial requires the matched route, accepted status, running unmuted decoder and steady output without increasing underflow.
+
+The measured setup has two selectable test sources. Only the fixture knows which input to use for each trial. The worker resolves the socket and decoder at runtime. It rejects ambiguous bindings. Tests exercise the four socket mappings offline.
+
+### C5 measurements with the standalone worker
+
+In the movie tests the player selected an English 5.1 DTS-HD MA track. The source reported one active DTS-HD output. Its playback state was already playing before the new worker started. Video presentation timestamps advanced after recovery. The TV independently observed the rejected request and the subsequent eARC callback.
+
+| Observation | DTS core | DTS-HD MA, first movie run | DTS-HD MA, repeat |
+|---|---:|---:|---:|
+| Input and decoder slot | HDMI 3, slot 0 | HDMI 1, slot 1 | HDMI 1, slot 1 |
+| LG rejection to fresh worker start | 0.854 s | 1.058 s | 1.054 s |
+| Worker start to eARC callback | 8.778 s | 8.697 s | 8.847 s |
+| LG rejection to eARC callback | 9.632 s | 9.756 s | 9.901 s |
+| Output reevaluation acknowledgment to callback | 34 ms | 107 ms | 106 ms |
+| Last steady sample after callback | 10.95 s | 10.86 s | 11.93 s |
+| Accepted event and link rate | 5 at 48 kHz | 7 at 192 kHz | 7 at 192 kHz |
+
+Times use the C5 clock. The 192 kHz value describes the carrier. The player reported a 48 kHz track. The timing includes repeated checks, a diagnostic module audit and deliberate waits. The callback indicates output readiness at the TV. The experiment did not measure acoustic onset, verify receiver lock by ear or prove lossless payload identity.
+
+Every row of results used one decoder start, one bypass match and one accepted status. Selection and start alone left the output at PCM. Reapplying the unchanged eARC output selection once produced the expected event. No underflow increase occurred during the steady samples. No service restart, player restart, input switch or HDMI profile rewrite was needed **during recovery**.
+
+### Cleanup observations
+
+* An earlier core run exposed a race after the source stopped. LG stopped its decoder and started it again roughly 250 ms later. The module restored its original state and unloaded, but the overlapping event failed the strict removal check. The revised guard looks for 1.1 seconds of continuous idle or PCM, independently of the playback result. The repeat passed. The test fixture can return to the other idle input during cleanup if the source never settles.
+* In the first movie run the player stopped and the TV restored the model and all profiles. The original final PCM check failed. A later read showed an idle PCM label at 768 kHz with an unknown decoder format. Moving the menu highlight yielded normal 48 kHz PCM. The repeat generated a menu sound **after** the source saw its stock EDID again. The final PCM and restoration checks passed.
+* The final build passed 116 Rust unit tests and seven targeted ARM tests. Native and ARM playback decisions matched across 19 recordings and 2,249 replies. Both stopped on all 34 injected faults. The C5 reproduced the 2,249 reference replies. These regressions complement the new live trials.
+* Both configuration database hashes, the EDID cache and all four EDID hashes returned to their starting values. The module and worker were gone. All six monitored services retained their original processes and the DSP reset count remained zero.
+
 ### Implications for startup
 
-A later supervisor could check once after its driver becomes ready and act only on an already-rejected live stream. A working stream or an ambiguous, stale or changed signal should be left alone. The lab relies on a cooperative source for proof of progress. Standalone operation still needs a reliable TV-local substitute, a check for concurrent LG route changes, and cold-start and resume tests with normal playback. The readbacks and writes do not form an atomic transaction with LG.
+The one-shot mode addresses a stream already arriving as DTS. It runs on an already booted set. It is deliberately bounded and releases the module at the end of the lab window. Ordinary supervision has no automatic startup or repeated retry enabled. The worker still depends on a recent, recognizable LG failure and a verified receiver. The observations and writes cannot be made atomic with LG.
 
-The test covers eARC on an already booted TV. It does not establish the earliest EDID, automatic player selection, a startup timing guarantee, regular ARC or Optical recovery. A player that chose PCM or Dolby may continue sending that format. The existing [ARC and Optical limits](../resident/README.md) still apply.
+For an installation, keeping `tv.model.edidType=TrueHD+dts` while enabled could allow a source to select DTS before the driver is ready. An explicit disable should restore the owned value to its original `TrueHD`. A health failure should prevent repeated loads. This test used a guarded temporary change to the flash-backed value and a measured per-input EDID. It did not establish which EDID a cold or waking source reads first. A source already sending PCM or Dolby can continue sending it. Direct ARC and Optical late recovery remain untested. The existing [ARC and Optical limits](../resident/README.md) still apply.

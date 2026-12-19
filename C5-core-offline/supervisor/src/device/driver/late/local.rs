@@ -1,0 +1,599 @@
+//! One audio retry with no workstation replies. The short lab wrapper
+//! owns the temporary model/EDID. The retry itself changes neither.
+use super::*;
+mod evidence;
+use evidence::{classify, pid, rejection_time, session, slot_for, stopped, Link};
+
+pub(super) struct Proof {
+    pub(super) port: usize,
+    slot: usize,
+    sig: Signal,
+    link: Link,
+    after: u64,
+    rejected: u64,
+    n: String,
+    cts: u64,
+}
+fn selected(s: &Snapshot) -> Result<usize> {
+    s.front
+        .parse::<usize>()
+        .ok()
+        .filter(|p| (1..=4).contains(p))
+        .ok_or("no active HDMI socket")
+}
+impl Proof {
+    fn detect(s: &Snapshot, after: u64) -> Result<Self> {
+        let port = selected(s)?;
+        let f = Frame::read(port)?;
+        let sig = classify(&f).ok_or("no live DTS")?;
+        let slot = slot_for(&f, s, port, 0, sig).ok_or("ambiguous binding")?;
+        check(stopped(&f, slot), "already started or not muted")?;
+        let lines = command("dmesg", &[], 2)?;
+        let rejected = rejection_time(&lines, after, now(), pid(s)?, slot, sig.code)
+            .ok_or("no fresh LG rejection")?;
+        check(
+            now().saturating_sub(rejected) < 14_000_000,
+            "old decoder event",
+        )?;
+        let proof = Self {
+            port,
+            slot,
+            sig,
+            link: Link::read(port)?,
+            after,
+            rejected,
+            n: f.hdmi[4].clone(),
+            cts: f.hdmi[5].parse().map_err(|_| "clock")?,
+        };
+        proof.check_stopped(s)?;
+        Ok(proof)
+    }
+    fn check_stopped(&self, s: &Snapshot) -> Result<()> {
+        let f = Frame::read(self.port)?;
+        check(
+            self.binding(&f, s, 0) == Some(self.slot)
+                && stopped(&f, self.slot)
+                && info(self.slot, self.port)?[1..5] == [0, 0, 0, 0]
+                && absent()?,
+            "no rejected idle decoder",
+        )
+    }
+    pub(super) fn binding(&self, f: &Frame, s: &Snapshot, id: u64) -> Option<usize> {
+        let cts = f.hdmi[5].parse::<u64>().ok()?;
+        if f.hdmi[4] != self.n || cts.abs_diff(self.cts) > self.cts / 100 {
+            return None;
+        }
+        slot_for(f, s, self.port, id, self.sig)
+    }
+    pub(super) fn context(&self, s: &Snapshot, id: u64) -> Result<()> {
+        session(s, self.port, id)?;
+        check(
+            self.binding(&Frame::read(self.port)?, s, id) == Some(self.slot),
+            "signal moved",
+        )
+    }
+    fn fresh(&self, s: &Snapshot) -> Result<()> {
+        let d = command("dmesg", &[], 2)?;
+        check(
+            rejection_time(&d, self.after, now(), pid(s)?, self.slot, self.sig.code)
+                == Some(self.rejected),
+            "LG decoder generation changed",
+        )
+    }
+    fn advancing(&self, s: &Snapshot, id: u64) -> Result<(Link, Link)> {
+        let t = now();
+        let a = Link::read(self.port)?;
+        check(
+            self.link.generation == a.generation
+                && a.audio >= self.link.audio
+                && a.video >= self.link.video
+                && self.binding(&Frame::read(self.port)?, s, id) == Some(self.slot),
+            "input generation changed",
+        )?;
+        sleep(122);
+        let b = Link::read(self.port)?;
+        check(
+            a.advances(b, now() - t)
+                && self.binding(&Frame::read(self.port)?, s, id) == Some(self.slot)
+                && foreground()? == s.front,
+            "HDMI counters stalled or signal changed",
+        )?;
+        Ok((a, b))
+    }
+    pub(super) fn progress(&self, s: &Snapshot, id: u64, phase: &str) -> Result<()> {
+        let (a, b) = self.advancing(s, id)?;
+        self.fresh(s)?;
+        report(
+            &json!({"local_proof":phase,"at":now(),"audio_info":[a.audio,b.audio],
+            "video_info":[a.video,b.video],"port":self.port,"slot":self.slot}),
+        )
+    }
+    fn ticket(&self, s: &Snapshot) -> Result<String> {
+        Ok(sha(serde_json::to_string(&(
+            s,
+            self.port,
+            self.slot,
+            self.sig.code,
+            self.rejected,
+            &self.n,
+            self.link.generation,
+        ))
+        .map_err(|_| "audio identity")?
+        .as_bytes()))
+    }
+}
+
+// A brief gap between LG's Stop and a new Start is not a safe time
+// to unload. Require a full second of unchanged PCM or no audio.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Idle {
+    Pcm(usize),
+    Silent,
+}
+fn idle_state(f: &Frame, port: usize) -> Option<Idle> {
+    if f.decoders.len() != 2 || !f.output(true) {
+        return None;
+    }
+    if f.hdmi[2] == "NO_AUDIO" && f.decoders.iter().all(|d| d[1] == "0") {
+        return Some(Idle::Silent);
+    }
+    if f.hdmi[2] != "PCM" || !f.clocked() {
+        return None;
+    }
+    let name = format!("HDMI_PORT{}", driver_index(port).ok()?);
+    let i = f
+        .decoders
+        .iter()
+        .position(|d| d[0] == name && d[1..4] == ["1", "0", "PCM"] && d[5] == "1")?;
+    (f.decoders[1 - i][1] == "0").then_some(Idle::Pcm(i))
+}
+fn stable_idle(port: usize, id: u64) -> Result<bool> {
+    let mut last = None;
+    let mut since = now();
+    for _ in 0..32 {
+        let f = Frame::read(port)?;
+        check(f.owner == id, "release owner")?;
+        let state = idle_state(&f, port);
+        if state.is_none() || last != state {
+            since = now();
+        } else if now() - since >= 1_100_000 && foreground()? == port.to_string() {
+            return Ok(true);
+        }
+        last = state;
+        sleep(125);
+    }
+    Ok(false)
+}
+fn settle(port: usize, id: u64) -> Result<()> {
+    if stable_idle(port, id)? {
+        return Ok(());
+    }
+    // The measured test fixture can return to the other idle input in
+    // an emergency. Autonomous invocation never selects another source.
+    if std::env::var_os("C5_TRIAL_IDENTITY").is_some()
+        && foreground()? == port.to_string()
+        && owner()? == id
+        && matches!(port, 1 | 3)
+    {
+        let other = if port == 1 { 3 } else { 1 };
+        profile::launch(other)?;
+        sleep(1650);
+        if stable_idle(usize::from(other), id)? {
+            return Ok(());
+        }
+    }
+    Err("failed to confirm quiet release")
+}
+
+// Only this child loads or releases the pinned image. It independently
+// reconstructs the same rejection and socket, even if its parent dies.
+pub(in crate::device) fn hold() -> Result<()> {
+    let rx = receive(std::io::stdin())?;
+    compatible()?;
+    idle::health()?;
+    armed(&rx)?;
+    let ticket = rx
+        .recv_timeout(Duration::from_secs(3))
+        .map_err(|_| "missing identity")?;
+    let s = Snapshot::capture(true)?;
+    let p = Proof::detect(&s, now().saturating_sub(20_000_000))?;
+    check(p.ticket(&s)? == ticket, "different rejection")?;
+    p.context(&s, 0)?;
+    p.advancing(&s, 0)?;
+    p.check_stopped(&s)?;
+    let start = now();
+    insert(false)?;
+    let original = idle::proof(&log(start)?)?;
+    check(Snapshot::capture(true)? == s, "late audit state changed")?;
+    p.fresh(&s)?;
+    say("audited")?;
+    check(
+        rx.recv_timeout(Duration::from_secs(6)).as_deref() == Ok("confirmed"),
+        "local insertion cancelled",
+    )?;
+    p.advancing(&s, 0)?;
+    p.check_stopped(&s)?;
+    p.fresh(&s)?;
+    with_driver(&original, |id| {
+        let begin = now();
+        let reason = if say("active").is_ok() {
+            await_release(&rx, begin, begin + 49_000_000, 21_000_000)
+        } else {
+            "lost"
+        };
+        settle(p.port, id)?;
+        check(reason == "release", "autonomous guard expired")
+    })?;
+    say("removed")
+}
+
+fn listen(p: &Proof, s: &Snapshot, id: u64, g: &mut Guard) -> Result<()> {
+    let t = now();
+    let first = Frame::read(p.port)?.underflow()?;
+    let mut next = t;
+    let mut n = 0u32;
+    loop {
+        check(now() - t < 25_000_000, "end of lab window")?;
+        let f = Frame::read(p.port)?;
+        let good = p.binding(&f, s, id) == Some(p.slot)
+            && f.decoders[p.slot][1..3] == ["1", "0"]
+            && f.outputs.2[3] == "Pass-Through"
+            && f.underflow()? == first;
+        if !good {
+            report(
+                &json!({"drain":f.hdmi,"at":now(),"elapsed":now()-t,"decoders":f.decoders,
+                "arc":f.outputs.2,"underflow":f.underflow()?}),
+            )?;
+            check(
+                n >= 6
+                    && now() - t >= 6_000_000
+                    && f.owner == id
+                    && f.edid == s.ports[p.port - 1]
+                    && f.input1 == s.ports[0]
+                    && foreground()? == s.front,
+                "stream continuity lost",
+            )?;
+            // A source can stop sending samples before LG closes the slot.
+            // Never count this interval as valid playback or try another Start.
+            for _ in 0..12 {
+                let end = Frame::read(p.port)?;
+                check(
+                    end.owner == id
+                        && end.edid == s.ports[p.port - 1]
+                        && end.input1 == s.ports[0]
+                        && end.output(true),
+                    "different session while draining",
+                )?;
+                if matches!(end.hdmi[2].as_str(), "PCM" | "NO_AUDIO") {
+                    return report(&json!({"end_of_stream":end.hdmi,"at":now()}));
+                }
+                check(end.hdmi[2] == p.sig.name, "unexpected new stream")?;
+                sleep(120);
+            }
+            return Err("output lost without source stop");
+        }
+        if now() >= next {
+            let c = counters()?;
+            check(
+                c["calls_matched"] > 0 && c["input_starts"] == 1 && c["hd_status_accepts"] == 1,
+                "unexpected restart",
+            )?;
+            g.send("tick")?;
+            check(
+                foreground()? == s.front && services()? == s.services && menu()? == s.menu,
+                "new playback context",
+            )?;
+            let a = Link::read(p.port)?;
+            if p.link.generation != a.generation {
+                sleep(100);
+                check(
+                    matches!(Frame::read(p.port)?.hdmi[2].as_str(), "PCM" | "NO_AUDIO"),
+                    "changed transport",
+                )?;
+                continue;
+            }
+            n += 1;
+            report(
+                &json!({"sustained_us":now()-t,"at":now(),"port":p.port,"codec":p.sig.name,
+                "id":id,"underflow":first,"audio_info":a.audio,"video_info":a.video}),
+            )?;
+            next = now() + 920_000;
+        }
+        sleep(115)
+    }
+}
+
+fn recover(s: &Snapshot, p: &Proof) -> Result<()> {
+    p.context(s, 0)?;
+    p.progress(s, 0, "audit")?;
+    p.check_stopped(s)?;
+    report_frame("before_load", &Frame::read(p.port)?, p.slot, p.port)?;
+    report(
+        &json!({"standalone":true,"rejection_us":p.rejected,"at":now(),"port":p.port,"codec":p.sig.name,"slot":p.slot}),
+    )?;
+    let mut g = armed_guard("--c5-rejoin-driver")?;
+    let outcome = (|| {
+        g.send(&p.ticket(s)?)?;
+        g.expect("audited", 10500)?;
+        p.context(s, 0)?;
+        p.progress(s, 0, "insertion")?;
+        p.check_stopped(s)?;
+        g.send("confirmed")?;
+        g.expect("active", 9000)?;
+        let id = owner()?;
+        let since = now();
+        check(id != 0, "inactive driver")?;
+        let attempt = Attempt {
+            proof: Evidence::Tv(p),
+            sig: p.sig,
+            id,
+            slot: p.slot,
+            base: s,
+            since,
+        };
+        attempt.work()?;
+        g.send("tick")?;
+        report(&json!({"recovered":p.sig.name,"port":p.port,"id":id,"at":now(),"slot":p.slot}))?;
+        listen(p, s, id, &mut g)
+    })();
+    if let Err(reason) = outcome {
+        let _ = report(&json!({"retry_error":reason,"at":now()}));
+    }
+    let removed = g.finish("removed");
+    report(&json!({"removed":removed.is_ok(),"absent":absent()?,"result":outcome}))?;
+    removed?;
+    outcome
+}
+
+// Only the temporary hardware setup is specific to this measured pair of
+// inputs. Never cycle eARC or restart any HDMI service to change the offer.
+fn fixture(port: usize) -> Result<(&'static str, &'static str)> {
+    match port {
+        1 => Ok((STOCK1, profile::NEW1)),
+        3 => Ok((STOCK3, profile::NEW3)),
+        _ => Err("unmeasured test port"),
+    }
+}
+fn setup_baseline() -> Result<Snapshot> {
+    let s = baseline()?;
+    for port in [1, 3] {
+        check(
+            s.ports[port - 1] == fixture(port)?.0,
+            "need original full stock EDID",
+        )?;
+        profile::dynamic(&s.controls, true, port)?;
+    }
+    Ok(s)
+}
+fn release_settings(base: &Snapshot) -> Result<()> {
+    let deadline = now() + 39_000_000;
+    while !absent()? {
+        check(now() < deadline, "driver still active")?;
+        sleep(220)
+    }
+    let mut restored = false;
+    for _ in 0..3 {
+        if profile::to_model(false).is_ok() {
+            restored = true;
+            break;
+        }
+        sleep(300);
+    }
+    check(
+        restored && database()? == base.db && model()? == "TrueHD",
+        "model restore failed",
+    )?;
+    profile::home()?;
+    sleep(1250);
+    for port in [1, 3] {
+        let original = base.ports[port - 1].as_str();
+        let current = edid(port)?;
+        if current != original {
+            check(
+                current == fixture(port)?.1 && fixture(port)?.0 == original,
+                "unknown current EDID",
+            )?;
+            profile::publish(base, port, &current, true, 0)?;
+            sleep(2250);
+        }
+    }
+    check(
+        ports()? == base.ports
+            && services()? == base.services
+            && cache()? == base.cache
+            && menu()? == base.menu
+            && database()? == base.db
+            && absent()?,
+        "post-release profiles",
+    )
+}
+pub(in crate::device) fn restore() -> Result<()> {
+    let base = setup_baseline()?;
+    let rx = receive(std::io::stdin())?;
+    armed(&rx)?;
+    let t = now();
+    let _ = await_release(&rx, t, t + 161_000_000, 68_000_000);
+    release_settings(&base)?;
+    say("restored")
+}
+pub(in crate::device) fn observe() -> Result<()> {
+    system()?;
+    let s = Snapshot::capture(true)?;
+    let port = selected(&s)?;
+    let f = Frame::read(port)?;
+    let a = Link::read(port)?;
+    let t = now();
+    sleep(240);
+    let b = Link::read(port)?;
+    let ok = a.advances(b, now() - t);
+    let decision =
+        Proof::detect(&s, now().saturating_sub(18_000_000)).and_then(|p| p.context(&s, 0));
+    report(
+        &json!({"source":port,"hdmi":f.hdmi,"decoders":f.decoders,"audio_info":[a.audio,b.audio],
+        "video_info":[a.video,b.video],"progress":ok,"generation":a.generation,"decision":decision,
+        "driver_absent":s.absent,"model":s.model,"ports":s.ports,"menu":s.menu}),
+    )?;
+    Ok(())
+}
+pub(in crate::device) fn rehearse() -> Result<()> {
+    let base = setup_baseline()?;
+    let _ = arguments()?;
+    checked_image()?;
+    for key in ["Adec Codec", "Adec Start"] {
+        mixer_read(key, 4)?;
+    }
+    mixer_read(ROUTE, 5)?;
+    for key in ["Adec0 Info", "Adec1 Info"] {
+        mixer_read(key, 22)?;
+    }
+    observe()?;
+    check(
+        Proof::detect(&base, now().saturating_sub(18_000_000)).is_err(),
+        "PCM must skip",
+    )?;
+    let g = armed_guard("--c5-rejoin-guard")?;
+    g.finish("restored")?;
+    home_clean(&base)
+}
+fn wait_for_source(s: &Snapshot, after: u64) -> Result<Proof> {
+    let port = selected(s)?;
+    let mut last = None;
+    let mut cause = "no incoming DTS";
+    let mut next = now();
+    while now().saturating_sub(after) < 52_000_000 {
+        let f = Frame::read(port)?;
+        check(
+            f.owner == 0 && f.edid == s.ports[port - 1] && f.input1 == s.ports[0],
+            "offer changed",
+        )?;
+        if now() >= next {
+            check(
+                foreground()? == s.front
+                    && services()? == s.services
+                    && menu()? == s.menu
+                    && model()? == s.model,
+                "foreground or route changed",
+            )?;
+            next = now() + 1_900_000;
+        }
+        let state = (f.hdmi[2].clone(), f.hdmi[3].clone());
+        if last.as_ref() != Some(&state) {
+            report(&json!({"input":state,"at":now(),"port":port}))?;
+            last = Some(state);
+        }
+        if classify(&f).is_some() {
+            match Proof::detect(s, after) {
+                Ok(p) => {
+                    // Confirm the player is already sending the same signal
+                    // before the independent driver owner is even started.
+                    report(
+                        &json!({"candidate":p.sig.name,"slot":p.slot,"at":now(),"rejected":p.rejected}),
+                    )?;
+                    sleep(620);
+                    p.progress(s, 0, "pending")?;
+                    p.check_stopped(s)?;
+                    return Ok(p);
+                }
+                Err(e) => cause = e,
+            }
+        }
+        sleep(125)
+    }
+    Err(cause)
+}
+// Start a fresh process *after* LG's failed Start. The optional lab
+// identity can veto a different candidate, never authorize a retry.
+pub(in crate::device) fn once() -> Result<()> {
+    let started = now();
+    compatible()?;
+    idle::health()?;
+    checked_image()?;
+    let s = Snapshot::capture(true)?;
+    let p = Proof::detect(&s, started.saturating_sub(18_000_000))?;
+    check(p.rejected < started, "expected preexisting rejection")?;
+    if let Some(expected) = std::env::var_os("C5_TRIAL_IDENTITY") {
+        check(
+            expected == std::ffi::OsStr::new(&p.ticket(&s)?),
+            "source changed before launch",
+        )?;
+    }
+    report(&json!({"worker_started":started,"rejected":p.rejected,"port":p.port}))?;
+    recover(&s, &p)
+}
+pub(in crate::device) fn trial(secondary: bool) -> Result<()> {
+    let base = setup_baseline()?;
+    let port = if secondary { 3 } else { 1 };
+    let (stock, target) = fixture(port)?;
+    let mut g = armed_guard("--c5-rejoin-guard")?;
+    let run = (|| {
+        check(setup_baseline()? == base, "stock changed during setup")?;
+        if secondary {
+            profile::launch(3)?;
+            sleep(3350);
+        }
+        let before = Snapshot::capture(true)?;
+        check(
+            selected(&before)? == port
+                && before.ports == base.ports
+                && signatures(&before, &base)
+                && before.model == "TrueHD"
+                && before.absent
+                && before.db == base.db,
+            "setup context changed",
+        )?;
+        profile::to_model(true)?;
+        g.send("tick")?;
+        let mut expected = before.clone();
+        expected.model = profile::TRIAL.into();
+        expected.db[1] = profile::CHANGED.into();
+        check(
+            Snapshot::capture(true)? == expected,
+            "unexpected model transition",
+        )?;
+        profile::publish(&base, port, stock, false, 0)?;
+        sleep(2400);
+        let s = Snapshot::capture(true)?;
+        expected.ports[port - 1] = target.into();
+        check(
+            s.ports == expected.ports
+                && s.owner == 0
+                && s.absent
+                && s.services == base.services
+                && s.db == expected.db
+                && s.model == expected.model
+                && s.menu == base.menu
+                && s.cache == base.cache
+                && s.receiver["caps"] == base.receiver["caps"]
+                && s.enhanced
+                && selected(&s)? == port,
+            "different input profile",
+        )?;
+        let _ = Link::read(port)?;
+        g.send("tick")?;
+        let after = now();
+        report(
+            &json!({"await_source":port,"at":after,"driver_absent":true,"edid":target,"model":s.model}),
+        )?;
+        let p = wait_for_source(&s, after)?;
+        g.send("tick")?;
+        let status = Command::new("/proc/self/exe")
+            .arg("--c5-rejoin-once")
+            .env_clear()
+            .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+            .env("LANG", "C")
+            .env("C5_TRIAL_IDENTITY", p.ticket(&s)?)
+            .stdin(std::process::Stdio::null())
+            .status()
+            .map_err(|_| "recovery worker launch")?;
+        check(status.success(), "recovery worker failed")
+    })();
+    let _ = report(&json!({"local_result":run,"release":true}));
+    let restored = g.finish("restored");
+    sleep(1300);
+    let end = home_clean(&base);
+    restored?;
+    end?;
+    run
+}
+#[cfg(test)]
+pub(super) mod tests;

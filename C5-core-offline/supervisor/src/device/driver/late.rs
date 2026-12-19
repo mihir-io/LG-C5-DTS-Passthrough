@@ -1,8 +1,9 @@
-//! Laboratory protocol for one silent stream per codec. The measured source
-//! is on HDMI 3. No profile publication, service restart or mute operation.
+//! Bounded audio recovery. The original peer-assisted test uses HDMI 3.
+//! The local worker binds to the current input and requires no peer replies.
 use super::*;
 use guard::{armed, armed_guard, await_release, receive, say, Guard};
 use std::sync::mpsc::Receiver;
+pub(in crate::device) mod local;
 const PORT: usize = 3;
 const ROUTE: &str = "Sndout EARC Outputtype";
 const FALLBACK: [u32; 5] = [2, 1, 0, 0, 1];
@@ -31,10 +32,17 @@ fn signal(hd: bool) -> Signal {
         }
     }
 }
-fn scope(f: &Frame, port: usize, id: u64, sig: Signal) -> Option<usize> {
+fn bound(
+    f: &Frame,
+    port: usize,
+    id: u64,
+    sig: Signal,
+    selected: &str,
+    first: &str,
+) -> Option<usize> {
     if !(f.owner == id
-        && f.edid == STOCK3
-        && f.input1 == STOCK1
+        && f.edid == selected
+        && f.input1 == first
         && f.output(true)
         && f.clocked()
         && f.hdmi[2] == sig.name
@@ -53,7 +61,7 @@ fn scope(f: &Frame, port: usize, id: u64, sig: Signal) -> Option<usize> {
     (slots.next().is_none() && f.decoders[1 - slot][1] == "0").then_some(slot)
 }
 fn refused(f: &Frame, id: u64, sig: Signal) -> Option<usize> {
-    let slot = scope(f, PORT, id, sig)?;
+    let slot = bound(f, PORT, id, sig, STOCK3, STOCK1)?;
     let d = &f.decoders[slot];
     (d[1] == "0" && d[2] == "1" && d[3] == "UNKNOWN").then_some(slot)
 }
@@ -248,7 +256,7 @@ fn mixer_read(key: &str, n: usize) -> Result<Vec<u32>> {
     check(v.len() == n, "mixer shape")?;
     Ok(v)
 }
-fn info(slot: usize) -> Result<Vec<u32>> {
+fn info(slot: usize, port: usize) -> Result<Vec<u32>> {
     let values = mixer_read(
         if slot == 0 {
             "Adec0 Info"
@@ -258,7 +266,7 @@ fn info(slot: usize) -> Result<Vec<u32>> {
         22,
     )?;
     check(
-        slot < 2 && values[0] == slot as u32 && values[5] == 5 + u32::from(driver_index(PORT)?),
+        slot < 2 && values[0] == slot as u32 && values[5] == 5 + u32::from(driver_index(port)?),
         "ALSA input owner",
     )?;
     Ok(values)
@@ -296,11 +304,11 @@ fn challenge(rx: &Receiver<String>, request: &str, stage: &str) -> Result<()> {
         .map_err(|_| "source deadline")?;
     check(reply == format!("{request} {stage}"), "source cancelled")
 }
-fn report_frame(when: &str, f: &Frame, slot: usize) -> Result<()> {
+fn report_frame(when: &str, f: &Frame, slot: usize, port: usize) -> Result<()> {
     report(
         &json!({"stage":when,"at":f.end,"hdmi":f.hdmi,"slot":slot,"decoders":f.decoders,
   "arc":f.outputs.2,"earc":f.outputs.3,"underflow":f.underflow()?,"owner":f.owner,"output":mixer_read(ROUTE,5)?,
-  "info":info(slot)?[..6]}),
+  "info":info(slot,port)?[..6],"port":port}),
     )
 }
 
@@ -322,8 +330,12 @@ fn allowed(a: Action, state: &[u32], code: u32, matched: u64, events: u64, route
         Action::Refresh => state[1..3] == [1, code] && route == FALLBACK,
     }
 }
+enum Evidence<'a> {
+    Peer(&'a Receiver<String>),
+    Tv(&'a local::Proof),
+}
 struct Attempt<'a> {
-    rx: &'a Receiver<String>,
+    proof: Evidence<'a>,
     sig: Signal,
     id: u64,
     slot: usize,
@@ -331,12 +343,32 @@ struct Attempt<'a> {
     since: u64,
 }
 impl Attempt<'_> {
+    fn port(&self) -> usize {
+        match self.proof {
+            Evidence::Peer(_) => PORT,
+            Evidence::Tv(p) => p.port,
+        }
+    }
+    fn check_session(&self) -> Result<()> {
+        match self.proof {
+            Evidence::Peer(_) => context(self.base, self.id),
+            Evidence::Tv(p) => p.context(self.base, self.id),
+        }
+    }
+    fn confirm(&self, stage: &str) -> Result<()> {
+        match self.proof {
+            Evidence::Peer(rx) => challenge(rx, "prove", stage),
+            Evidence::Tv(p) => p.progress(self.base, self.id, stage),
+        }
+    }
     fn frame(&self) -> Result<Frame> {
-        let f = Frame::read(PORT)?;
-        check(
-            scope(&f, PORT, self.id, self.sig) == Some(self.slot),
-            "changed HDMI source",
-        )?;
+        let port = self.port();
+        let f = Frame::read(port)?;
+        let active = match self.proof {
+            Evidence::Peer(_) => bound(&f, PORT, self.id, self.sig, STOCK3, STOCK1),
+            Evidence::Tv(p) => p.binding(&f, self.base, self.id),
+        };
+        check(active == Some(self.slot), "changed HDMI source")?;
         Ok(f)
     }
     fn perform(&self, a: Action) -> Result<()> {
@@ -346,18 +378,14 @@ impl Attempt<'_> {
             Action::Refresh => (ROUTE, "2,1,0,0,1".to_owned()),
         };
         // Load-independent observations and a fresh source receipt precede each request.
-        context(self.base, self.id)?;
+        self.check_session()?;
         let n = if matches!(a, Action::Refresh) { 5 } else { 4 };
         let _ = mixer_read(name, n)?;
-        challenge(
-            self.rx,
-            "prove",
-            name.split_whitespace().last().ok_or("action")?,
-        )?;
+        self.confirm(name.split_whitespace().last().ok_or("action")?)?;
         let t = now();
         let mix = mixer_read(ROUTE, 5)?;
         let c = counters()?;
-        let state = info(self.slot)?;
+        let state = info(self.slot, self.port())?;
         let f = self.frame()?;
         check(
             allowed(
@@ -395,14 +423,14 @@ impl Attempt<'_> {
     fn work(&self) -> Result<()> {
         sleep(810);
         let f = self.frame()?;
-        report_frame("after_load", &f, self.slot)?;
-        if refused(&f, self.id, self.sig) == Some(self.slot) {
+        report_frame("after_load", &f, self.slot, self.port())?;
+        if f.decoders[self.slot][1..4] == ["0", "1", "UNKNOWN"] {
             self.perform(Action::Select)?;
             // No network dependency is needed to clean up if the second step is cancelled.
             self.perform(Action::Start)?;
             sleep(1250);
             let current = self.frame()?;
-            report_frame("after_start", &current, self.slot)?;
+            report_frame("after_start", &current, self.slot, self.port())?;
             let c = counters()?;
             report(&json!({"after_start":c}))?;
             if c["hd_status_accepts"] == 0 && c["calls_matched"] == 0 {
@@ -414,7 +442,7 @@ impl Attempt<'_> {
         for i in 0..8 {
             let f = self.frame()?;
             if i == 0 || i == 7 {
-                report_frame("observation", &f, self.slot)?;
+                report_frame("observation", &f, self.slot, self.port())?;
             }
             check(
                 f.decoders[self.slot][1..3] == ["1", "0"],
@@ -425,7 +453,7 @@ impl Attempt<'_> {
             under = Some(value);
             sleep(200);
         }
-        challenge(self.rx, "prove", "complete")?;
+        self.confirm("complete")?;
         let logs = log(self.since)?;
         let c = counters()?;
         let cb = crate::output::verify(&logs, self.since, now(), self.sig.name, self.slot, true);
@@ -448,10 +476,10 @@ impl Attempt<'_> {
                 && c["hd_status_accepts"] == 1
                 && c["input_properties"] > 0
                 && c["app_route"] == 0
-                && info(self.slot)?[1..3] == [1, self.sig.code],
+                && info(self.slot, self.port())?[1..3] == [1, self.sig.code],
             "DTS confirmation",
         )?;
-        context(self.base, self.id)?;
+        self.check_session()?;
         idle::health()
     }
 }
@@ -498,7 +526,7 @@ fn run_stream(
     )?;
     let idx = slot.ok_or("no rejected input")?;
     check(refused(&f, 0, sig) == Some(idx), "unsettled decoder")?;
-    report_frame("before_load", &f, idx)?;
+    report_frame("before_load", &f, idx, PORT)?;
     let lines = command("dmesg", &[], 2)?;
     let rejected = rejection(&lines, t, idx, sig.code);
     let proof: Vec<_> = lines
@@ -522,7 +550,7 @@ fn run_stream(
         let since = now();
         check(id != 0, "driver unavailable")?;
         let task = Attempt {
-            rx,
+            proof: Evidence::Peer(rx),
             sig,
             id,
             slot: idx,
@@ -532,7 +560,7 @@ fn run_stream(
         let result = task.work();
         if result.is_err() {
             let _ = report(
-                &json!({"stopped_at":result.err(),"counters":counters().ok(),"mixer":mixer_read(ROUTE,5).ok(),"state":info(idx).ok()}),
+                &json!({"stopped_at":result.err(),"counters":counters().ok(),"mixer":mixer_read(ROUTE,5).ok(),"state":info(idx,PORT).ok()}),
             );
         }
         g.send("tick")?;
@@ -643,6 +671,16 @@ mod tests {
             input1: STOCK1.into(),
         };
         assert_eq!(refused(&f, 10, sig), Some(0));
+        local::tests::release_states(&f);
+        for port in 1..=4 {
+            let mut x = f.clone();
+            x.decoders[0][0] = format!("HDMI_PORT{}", 4 - port);
+            x.decoders[1][5] = "0".into();
+            assert_eq!(bound(&x, port, 10, sig, STOCK3, STOCK1), Some(0));
+            assert_eq!(bound(&x, port, 10, sig, "other", STOCK1), None);
+            assert_eq!(bound(&x, port, 10, sig, STOCK3, "other"), None);
+            assert_eq!(bound(&x, port % 4 + 1, 10, sig, STOCK3, STOCK1), None);
+        }
         assert_eq!(refused(&f, 11, sig), None);
         assert_eq!(refused(&f, 10, signal(true)), None);
         let mut hd = f.clone();
