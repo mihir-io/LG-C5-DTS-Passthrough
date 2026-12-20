@@ -1,14 +1,17 @@
-//! Only foreground app transitions can publish profiles. Enable never
-//! pulses the return port. Restore handles it last, under a recovery record.
+//! The app and the recurring owner can repair source offers. Only foreground
+//! restoration can pulse the return port, last, under a recovery record.
 use super::*;
 use crate::device::launcher::Locked;
 mod return_audio;
+mod watch;
+pub(in crate::device) use watch::ProfileWatch;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Action {
     port: usize,
     sink: usize,
     edit: Edit,
+    builtin: bool,
 }
 
 fn qualified(out: &Output) -> bool {
@@ -69,7 +72,12 @@ fn plan(inputs: &Inputs<'_>, port: usize, data: &[u8], enable: bool) -> Result<O
             && edid::build(port, &next, from)?.1 == data,
         "unverified HDMI audio profile",
     )?;
-    Ok(Some(Action { port, sink, edit }))
+    Ok(Some(Action {
+        port,
+        sink,
+        edit,
+        builtin: false,
+    }))
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -103,12 +111,18 @@ fn read_plan(enable: bool) -> Result<Plan> {
         route: &route,
     };
     let mut changes = Vec::new();
-    if qualified(&route) {
+    if qualified(&route) || (!enable && route.route != Route::Suspend) {
         for port in 1..=4 {
             if (enable && Some(port) == route.sink) || links[port - 1] == 0 {
                 continue;
             }
             let data = image(port)?;
+            if !enable {
+                if let Some(a) = watch::withdraw(&inputs, port, &data)? {
+                    changes.push(a);
+                    continue;
+                }
+            }
             if let Some(a) = plan(&inputs, port, &data, enable)? {
                 changes.push(a);
             }
@@ -130,14 +144,27 @@ fn read_plan(enable: bool) -> Result<Plan> {
 fn publish(a: &Action, enable: bool) -> Result<()> {
     context(enable)?;
     check(
-        link_pair(a.port, a.sink)? == [1, 1] && edid(a.port)? == a.edit.before,
+        (if a.builtin {
+            !enable
+                && a.port != a.sink
+                && cable(driver_index(a.port)?)? == 1
+                && menu_all()?["soundOutput"] == "external_optical"
+        } else {
+            link_pair(a.port, a.sink)? == [1, 1]
+        }) && edid(a.port)? == a.edit.before,
         "HDMI refresh preimage changed",
     )?;
     send_profile(a, enable)
 }
 
 fn send_profile(a: &Action, enable: bool) -> Result<()> {
-    let values = json!({"earc_audio":a.edit.target,"hpd_reset":true}).to_string();
+    let values = if a.builtin {
+        check(!enable && a.port != a.sink, "optical release only")?;
+        json!({"is_earc":false,"hpd_reset":true})
+    } else {
+        json!({"earc_audio":a.edit.target,"hpd_reset":true})
+    }
+    .to_string();
     let result = luna(
         "publish",
         json!({"id":format!("HDMI_{}",a.port),"values":values}),

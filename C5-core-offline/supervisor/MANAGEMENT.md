@@ -362,3 +362,37 @@ The app updated HDMI 2 last. The eARC cable became visible before the transmitte
 
 * After visiting HDMI 1 and HDMI 3, LG kept two stopped and muted decoders bound. The peer had zero channels and an unknown decoder format but still requested PCM. All 366 pending app samples showed this pair. An isolated replay reproduced the refusal. Changing only the peer's requested codec to `UNKNOWN` in the replay allowed the check to pass. This does not establish that releasing a real driver in that state is safe. The app resumed the pending restore after a return to idle HDMI 3, without a forced unload.
 * On the first enable after the eARC repair, HDMI 1 advertised both DTS formats in the app. In the single-input capture, its hardware image reverted to stock on the first sample with the HDMI viewer in front. The supervisor remained `armed` with 48 kHz PCM and no driver. Repeating Disable and Enable through the app kept the DTS offer across viewer startup. The driver then loaded about 4.2 seconds after the first HDMI 1 observation. A successful in-app readback alone cannot guarantee the next viewer will keep that offer.
+
+## Version 0.1.18 source profiles
+
+### What changed
+
+The C5 can replace a source's EDID after Enable succeeds. On 0.1.17, the TV and a Linux source on HDMI 3 both reported the stock profile without DTS while DTS was enabled. A saved `TrueHD+dts` value or an earlier successful refresh cannot establish what the source sees now.
+
+The [recurring owner](src/device/launcher.rs) now [checks connected HDMI inputs](src/device/standalone/refresh/watch.rs) while waiting for a driver claim and while the verified driver is loaded. Both startup modes share this check. It uses the existing supervisor and LG publication interface. The kernel module is unchanged.
+
+* A link change, physical profile change, foreground change or change in driver ownership triggers a review. A periodic review also catches changes that affect only menu or receiver state.
+* The supervisor uses each input's own physical address, video data, non-DTS audio descriptors and speaker allocation. It checks the live image against the predicted reversible edit. A stale service cache is acceptable only for recognized variants of that port's table.
+* A confirmed capable eARC receiver can expose both formats on Bitstream inputs. PCM inputs should have neither. After driver verification, the supported ARC and Optical profiles can advertise core only. The installed startup path still requires a verified eARC route. TV Speaker, unstable transitions and unsupported tables suspend repair and may leave the previous offer visible.
+* Two matching reviews and a final check of power, route, settings, viewer, hardware, ownership and launch permission precede a request. Automatic writes skip the return socket and disconnected inputs. On the selected input, a live encoded stream or multichannel PCM defers the change. Stereo PCM may be carrying sound even when the source appears idle.
+* A request resets the hot-plug signal on one input. Subsequent physical readback must match the predicted image for verification. A missing reply does not authorize a repeat. The history limits requests to two per port in a rolling minute and allows one later regression after a sustained good readback within the same viewing session. Explicit app restoration retains its separate return-port recovery path.
+
+### Validation
+
+The native Rust suite passed 238 unit tests and seven example tests. ARM emulation passed 236 unit tests and seven example tests. The boot lab passed 238 unit tests and ten example tests. Formatting, Clippy and 429 packaged interface assertions passed. A separate replay of captured HDMI 1 and HDMI 3 profiles reproduced the expected image for both startup stages with either a current or stale service cache and restored the original bytes for PCM. The [committed tests](src/device/standalone/refresh/watch/tests.rs) include malformed data, rate limits, a lost reply, cable bounce and protected playback.
+
+The live test used the reference C5 on firmware 33.31.69. The previous audio installation was removed through the manager and all four stock profiles were verified. All 24 installed package files matched the new IPK. The paired remote was used to grant access, install the audio software and enable **At power on** on a running TV. The TV's HDMI 3 image and the source's 512-byte DRM EDID matched, including four valid block checksums and physical address `3.0.0.0`. The source reported the formats in its HDMI audio capability list (ELD) without an EDID override or a forced connector refresh.
+
+| App operation | HDMI 3 result | Independent check |
+| --- | --- | --- |
+| Enable with eARC, Pass Through and Bitstream | DTS `3d1ec0` and DTS-HD `5f7e07` | ELD coding types 7 and 11 alongside LPCM, AC-3, E-AC-3 and MLP |
+| Set HDMI 3 to PCM, then Bitstream | Both DTS formats disappeared and returned | HDMI 1 retained its original DTS offer |
+| Change Sound Out to Optical | DTS core `3d04c0` only | Source EDID and ELD lost DTS-HD |
+| Return to HDMI (ARC) Device with eARC active | Both formats returned automatically | Source and TV again agreed on the entire image |
+| Switch HDMI 3 → HDMI 1 → HDMI 3 | Both offers stayed intact | The same driver remained loaded |
+
+On the Optical transition the C5 initially kept both HD profiles. The first observed corrections were about 5.9 seconds for HDMI 1 and 8.7 seconds for HDMI 3 after the setting changed. On return they were 3.4 and 5.5 seconds after the eARC route was confirmed. These are sample observations. The event history recorded four requests and four matching readbacks. The return port and the unconnected input kept their images during these repairs.
+
+Silent DTS core at 48 kHz and DTS-HD MA at 192 kHz both reached the eARC passthrough path without a DSP reset. This checks the TV path, without a receiver listening test. Disabling eARC on this connection selected TV Speaker, so direct ARC was covered offline only. HDMI Sound Out, eARC, Pass Through and Bitstream were restored. Verbose logging was turned off and the temporary history was cleared.
+
+The viewer-overwrite case was reproduced in replay. The live input switch kept its profiles intact. This run did not exercise a cold boot or the separate two-decoder disable case described above.

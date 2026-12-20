@@ -177,6 +177,10 @@ fn prepare(c: Config, after_model: impl FnOnce() -> Result<()>) -> Result<()> {
 // Keep idle polling independent of the persistence operations. The only
 // messages which can lead to a claim are fixed-size, fresh ticket digests.
 pub(super) trait Backend {
+    // Offline backends and the bounded lab do not operate HDMI.
+    fn watch_profiles(&self) -> bool {
+        false
+    }
     type Candidate;
     fn identify(&self, policy: Policy) -> Result<Self::Candidate>;
     fn ticket(c: &Self::Candidate) -> Result<String>;
@@ -218,6 +222,8 @@ fn owner_loop<B: Backend>(locked: Locked, b: &B, pipe: &mut impl Wire) -> Result
         return pipe.send("skipped");
     };
     pipe.send(c.policy.name())?;
+    let mut profiles =
+        (c.cycle == Cycle::Recurring && b.watch_profiles()).then(standalone::ProfileWatch::default);
     loop {
         let message = pipe.read(25)?;
         if disk(locked.request())? != Request::Run {
@@ -225,6 +231,9 @@ fn owner_loop<B: Backend>(locked: Locked, b: &B, pipe: &mut impl Wire) -> Result
             return pipe.send("stopped");
         }
         if message == "tick" {
+            if let Some(watch) = &mut profiles {
+                watch.tick(0, || locked.ready().is_ok_and(|value| value == Some(c)));
+            }
             pipe.send("listening")?;
             continue;
         }
@@ -285,6 +294,11 @@ fn owner_loop<B: Backend>(locked: Locked, b: &B, pipe: &mut impl Wire) -> Result
                     }
                     pipe.send("draining")?;
                     continue;
+                }
+                if let Some(watch) = &mut profiles {
+                    watch.tick(id, || {
+                        matches!(lease.request(), Ok(Request::Run)) && b.healthy(id).is_ok()
+                    });
                 }
                 pipe.send("resident")?;
             }

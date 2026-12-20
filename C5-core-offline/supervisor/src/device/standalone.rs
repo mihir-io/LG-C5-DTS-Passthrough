@@ -1,5 +1,5 @@
-//! The autonomous observation loop never writes a setting or profile.
-//! Explicit installation transitions can separately repair stale offers.
+//! The lab observer remains read-only. The installed owner can reconcile
+//! individual source profiles while it holds a valid launch permission.
 use super::*;
 mod exercise;
 mod generate;
@@ -16,6 +16,7 @@ pub(super) use native::{listen, prepare, rehearsal};
 pub(super) use native::{recovery_route, startup_ready};
 pub(super) use policy::replay;
 use receiver::Receiver;
+pub(super) use refresh::ProfileWatch;
 pub(super) use refresh::{enable_installed, restore_installed, verify_restored};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

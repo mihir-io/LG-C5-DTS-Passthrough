@@ -4,7 +4,7 @@
   const app=$('app'), modal=$('modal'), live=$('live');
   const labels={overview:'Overview',startup:'Startup',diagnostics:'Diagnostics',manage:'Manage',about:'About'};
   const modes={powerOn:'At power on',firstStream:'First DTS stream'};
-  const version='0.1.17';
+  const version='0.1.18';
   const formats='Pass DTS core over eARC, ARC or Optical.\nDTS-HD Master Audio requires eARC.';
   const escape=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const safeMode=mode=>mode==='first-stream'?'firstStream':'powerOn';
@@ -400,6 +400,8 @@
       standby_sampling:'Checking quiet audio in standby',standby_clock:'HDMI clock changed in standby',standby_changed:'Standby audio state changed',
       standby_gap:'Gap in standby observations',standby_ready:'Standby audio stable',standby_released:'Waiting for shutdown acknowledgement',
       standby_ack:'Shutdown acknowledged',
+      profile_requested:'Requested an HDMI audio update',profile_verified:'Verified the updated HDMI profile',
+      profile_unconfirmed:'HDMI profile update unconfirmed',profile_suppressed:'Prevented a repeated HDMI reset',
       model_restored:'Original HDMI setting restored',disable_requested:'Disable requested',stopped:'Supervisor stopped',refused:'Operation declined'};
     const controls=[['Close',dismiss]];
     if(page>0) controls.push(['Newer',()=>traceEvents(data,page-1)]);
@@ -509,7 +511,7 @@
       case 'install':
         confirm('Install audio software?', 'This adds the driver, supervisor and startup entry to the TV. An installation receipt saves the original HDMI setting. DTS stays off until you enable it.', 'Install',()=>change('install'));break;
       case 'enable':
-        confirm('Enable DTS?', 'Startup mode  ·  '+modeName()+'\n\nThe TV will save TrueHD+dts and allow the experimental driver to load. HDMI sources may briefly reconnect. Badges refresh in the background. Disable DTS to restore the original setting.', 'Enable DTS',()=>change(s.choice));break;
+        confirm('Enable DTS?', 'Startup mode  ·  '+modeName()+'\n\nThe TV will save TrueHD+dts and load the driver when ready. HDMI sources may briefly reconnect when the app repairs missing formats. Disable DTS to restore the original setting.', 'Enable DTS',()=>change(s.choice));break;
       case 'powerOn': case 'firstStream':
         if(active() && id!==s.choice) {
           if(needsHelp()){toast('Restore the previous installation in Manage first.');return;}

@@ -837,6 +837,9 @@ fn quiet_release(id: u64) -> Result<()> {
 }
 
 impl Backend for Tv {
+    fn watch_profiles(&self) -> bool {
+        !cfg!(feature = "boot-lab")
+    }
     type Candidate = Candidate;
     fn identify(&self, policy: Policy) -> Result<Candidate> {
         if let Some(candidate) = self.current(policy, now(), standby::awake()) {
