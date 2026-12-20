@@ -80,9 +80,8 @@ pub(super) fn withdraw(inputs: &Inputs<'_>, port: usize, data: &[u8]) -> Result<
         return Ok(None);
     };
     let sink = sink as usize;
-    if !(1..=4).contains(&port)
+    if !eligible(inputs, port, false)
         || port == sink
-        || inputs.links[port - 1] != 1
         || inputs.route.route == Route::Suspend
         || !matches!(
             edid::advertised(port, data)?,
@@ -171,6 +170,7 @@ fn make_change(
     Ok(Some(Action {
         port,
         sink,
+        source_level: inputs.links[port - 1],
         edit,
         builtin: programmable,
     }))
@@ -284,7 +284,7 @@ impl History {
     }
 }
 
-fn active() -> Result<()> {
+pub(super) fn active() -> Result<()> {
     let v = luna("power", json!({}))?;
     check(
         v["state"] == "Active" && v.get("processing").is_none(),

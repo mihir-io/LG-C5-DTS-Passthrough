@@ -4,7 +4,7 @@
   const app=$('app'), modal=$('modal'), live=$('live');
   const labels={overview:'Overview',startup:'Startup',diagnostics:'Diagnostics',manage:'Manage',about:'About'};
   const modes={powerOn:'At power on',firstStream:'First DTS stream'};
-  const version='0.1.18';
+  const version='0.1.19';
   const formats='Pass DTS core over eARC, ARC or Optical.\nDTS-HD Master Audio requires eARC.';
   const escape=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const safeMode=mode=>mode==='first-stream'?'firstStream':'powerOn';
@@ -55,7 +55,7 @@
       case 'recovery': return [warning('Recovery required'),'Restore the TV',
         'The last session ended without a confirmed shutdown. Restore the HDMI setting before enabling DTS again.',['disable','Restore setting','restore']];
       case 'pending': return [warning('Restore incomplete'),'Restoration pending',
-        'Keep playback stopped and this app open. Retry to release the driver and verify all four HDMI inputs.',['disable','Retry restore','refresh']];
+        'The driver may already be off. Stop playback and retry to finish restoring all four HDMI inputs.',['disable','Retry restore','refresh']];
       case 'ready': return [badge('Compatibility verified'),'Ready to install',
         formats,['install','Install','install']];
       case 'disabled': return [badge('Installed','check'),'DTS is off',
@@ -180,7 +180,7 @@
     'installation receipt missing or changed':'The installation receipt could not be verified. Keep the current files for recovery.',
     'model restoration not confirmed':'The original HDMI setting could not be verified. Keep the receipt and retry restoration.',
     'eARC restoration pending':'The TV could not confirm eARC. Keep the receiver/soundbar on and connected. Leave this app open and retry the restore.',
-    'HDMI restoration pending':'The TV could not confirm all four HDMI profiles. Keep this app installed. Check the HDMI and eARC connections, then retry with playback stopped.',
+    'HDMI restoration pending':'The TV could not confirm all four HDMI profiles. Even an unused input can still advertise DTS. Keep this app installed and retry with playback stopped and the receiver/soundbar on.',
     'driver still present':'The driver is still in use. Stop playback and retry.',
     'Busy':'The TV is still finishing an operation. Wait a moment and refresh status.',
     'installer busy or different filesystem':'The installer may be busy. Wait for other operations to finish and refresh. If this continues, check the installation in Diagnostics.',

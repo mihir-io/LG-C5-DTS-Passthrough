@@ -10,6 +10,7 @@ pub(in crate::device) use watch::ProfileWatch;
 struct Action {
     port: usize,
     sink: usize,
+    source_level: u8,
     edit: Edit,
     builtin: bool,
 }
@@ -23,14 +24,31 @@ fn qualified(out: &Output) -> bool {
         && out.sink.is_some()
 }
 
+// A low 5 V line means no powered source, not an empty EDID. Only the
+// foreground manager can withdraw a known offer on such a socket. The
+// normal per-image and control-record checks still apply.
+fn eligible(inputs: &Inputs<'_>, port: usize, enable: bool) -> bool {
+    if !(1..=4).contains(&port) || (enable && inputs.route.sink == Some(port)) {
+        return false;
+    }
+    match inputs.links[port - 1] {
+        1 => true,
+        0 => {
+            !enable
+                && qualified(inputs.route)
+                && inputs.route.sink != Some(port)
+                && inputs.menu[format!("inputAudioFormatHDMI{port}")] == "bitstream"
+        }
+        _ => false,
+    }
+}
+
 fn plan(inputs: &Inputs<'_>, port: usize, data: &[u8], enable: bool) -> Result<Option<Action>> {
     let Some(sink) = inputs.route.sink else {
         return Ok(None);
     };
     if !qualified(inputs.route)
-        || !(1..=4).contains(&port)
-        || (enable && port == sink)
-        || inputs.links[port - 1] != 1
+        || !eligible(inputs, port, enable)
         || inputs.menu[format!("inputAudioFormatHDMI{port}")] != "bitstream"
     {
         return Ok(None);
@@ -75,6 +93,7 @@ fn plan(inputs: &Inputs<'_>, port: usize, data: &[u8], enable: bool) -> Result<O
     Ok(Some(Action {
         port,
         sink,
+        source_level: inputs.links[port - 1],
         edit,
         builtin: false,
     }))
@@ -110,25 +129,7 @@ fn read_plan(enable: bool) -> Result<Plan> {
         links,
         route: &route,
     };
-    let mut changes = Vec::new();
-    if qualified(&route) || (!enable && route.route != Route::Suspend) {
-        for port in 1..=4 {
-            if (enable && Some(port) == route.sink) || links[port - 1] == 0 {
-                continue;
-            }
-            let data = image(port)?;
-            if !enable {
-                if let Some(a) = watch::withdraw(&inputs, port, &data)? {
-                    changes.push(a);
-                    continue;
-                }
-            }
-            if let Some(a) = plan(&inputs, port, &data, enable)? {
-                changes.push(a);
-            }
-        }
-    }
-    changes.sort_by_key(|a| a.port == a.sink);
+    let changes = plan_inputs(&inputs, enable, image)?;
     let generation = inputs.generation(&state, &services()?);
     context(enable)?;
     check(
@@ -141,20 +142,66 @@ fn read_plan(enable: bool) -> Result<Plan> {
     })
 }
 
+fn plan_inputs(
+    inputs: &Inputs<'_>,
+    enable: bool,
+    mut read: impl FnMut(usize) -> Result<Vec<u8>>,
+) -> Result<Vec<Action>> {
+    let mut changes = Vec::new();
+    if inputs.route.route == Route::Suspend || (enable && !qualified(inputs.route)) {
+        return Ok(changes);
+    }
+    for port in 1..=4 {
+        if !eligible(inputs, port, enable) {
+            continue;
+        }
+        let data = read(port)?;
+        if !enable {
+            if let Some(a) = watch::withdraw(inputs, port, &data)? {
+                changes.push(a);
+                continue;
+            }
+        }
+        if let Some(a) = plan(inputs, port, &data, enable)? {
+            changes.push(a);
+        }
+    }
+    changes.sort_by_key(|a| a.port == a.sink);
+    Ok(changes)
+}
+
+fn same_source(a: &Action, enable: bool, live: [u8; 2]) -> bool {
+    a.port != a.sink
+        && live == [a.source_level, 1]
+        && (a.source_level == 1 || (a.source_level == 0 && !enable && !a.builtin))
+}
+
 fn publish(a: &Action, enable: bool) -> Result<()> {
     context(enable)?;
+    if a.source_level == 0 {
+        watch::active()?;
+    }
     check(
         (if a.builtin {
             !enable
+                && a.source_level == 1
                 && a.port != a.sink
                 && cable(driver_index(a.port)?)? == 1
                 && menu_all()?["soundOutput"] == "external_optical"
         } else {
-            link_pair(a.port, a.sink)? == [1, 1]
+            same_source(a, enable, link_pair(a.port, a.sink)?)
         }) && edid(a.port)? == a.edit.before,
         "HDMI refresh preimage changed",
     )?;
-    send_profile(a, enable)
+    send_profile(a, enable)?;
+    if a.source_level == 0 {
+        watch::active()?;
+        check(
+            same_source(a, enable, link_pair(a.port, a.sink)?),
+            "HDMI connection changed during restore",
+        )?;
+    }
+    Ok(())
 }
 
 fn send_profile(a: &Action, enable: bool) -> Result<()> {

@@ -104,15 +104,7 @@ fn measured_return_profile_has_its_own_dolby_descriptor() {
 fn no_publication_on_wrong_route_or_unrecognized_profile() {
     for (value, enable) in [(DTS, false), (STOCK, true)] {
         let mut b = edid::fixture(1, 128, value);
-        for change in [
-            "unplugged",
-            "pcm",
-            "arc",
-            "receiver",
-            "off",
-            "optical",
-            "non_dynamic",
-        ] {
+        for change in ["pcm", "arc", "receiver", "off", "optical", "non_dynamic"] {
             assert!(trial(1, 2, &b, value, enable, change).unwrap().is_none());
         }
         for change in ["duplicate", "invalid"] {
@@ -122,6 +114,108 @@ fn no_publication_on_wrong_route_or_unrecognized_profile() {
         assert!(trial(4, 2, &b, value, enable, "").is_err());
         b[159] ^= 1;
         assert!(trial(1, 2, &b, value, enable, "").is_err());
+    }
+}
+
+#[test]
+fn low_source_is_restore_only_and_must_stay_low() {
+    let orig = edid::fixture(1, 128, STOCK);
+    let mut b = edid::fixture(1, 128, DTS);
+    assert!(trial(1, 2, &orig, STOCK, true, "unplugged")
+        .unwrap()
+        .is_none());
+    let a = trial(1, 2, &b, DTS, false, "unplugged").unwrap().unwrap();
+    assert_eq!(a.edit.after, sha(&orig));
+    assert!(same_source(&a, false, [0, 1]));
+    assert!(!same_source(&a, true, [0, 1]));
+    assert!(!same_source(&a, false, [1, 1]));
+    assert!(!same_source(&a, false, [0, 0]));
+    let connected = trial(1, 2, &b, DTS, false, "").unwrap().unwrap();
+    assert!(!same_source(&connected, false, [0, 1]));
+    assert!(trial(1, 2, &b, "foreign", false, "unplugged").is_err());
+    assert!(trial(4, 2, &b, DTS, false, "unplugged").is_err());
+    b[159] ^= 1;
+    assert!(trial(1, 2, &b, DTS, false, "unplugged").is_err());
+}
+
+#[test]
+fn restore_plans_every_stale_socket_including_unpowered_sources_before_earc() {
+    let mut menu =
+        json!({"soundOutput":"external_arc","soundOutputDigital":"passThrough","eArcSupport":"on"});
+    let state = json!({"audioDeviceType":"arc","arcActivation":"eARC","advancedEarcCapability":[{"hexSAD":"3e1fc0"},{"hexSAD":"5f5401"}]});
+    let mut info = json!({"eARC":true,"edidInfo":[]});
+    let mut records = json!({"data":[]});
+    // Even a clean socket can have stale DTS rows in both service caches.
+    for p in 1..=4 {
+        menu[format!("inputAudioFormatHDMI{p}")] = json!("bitstream");
+        records["data"].as_array_mut().unwrap().push(
+            json!({"inputType":"hdmi","ctrlType":2,"inputPort":p,"sads":DTS,"sadb":"835f0000"}),
+        );
+        info["edidInfo"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"port":p,"dynamicEdid":true,"SADs":DTS,"SADB":"835f0000"}));
+    }
+    for sink in 1..=4 {
+        info["arcHDMIPort"] = json!(sink);
+        for mask in 0..16 {
+            let links = std::array::from_fn(|i| ((mask >> i) & 1) as u8);
+            let route = output(&state, &info, &menu, &links).unwrap();
+            let inputs = Inputs {
+                menu: &menu,
+                controls: &records,
+                info: &info,
+                links,
+                route: &route,
+            };
+            if links[sink - 1] == 0 {
+                assert!(
+                    plan_inputs(&inputs, false, |_| panic!("missing return link"))
+                        .unwrap()
+                        .is_empty()
+                );
+                continue;
+            }
+            let on = plan_inputs(&inputs, true, |p| {
+                assert_ne!(p, sink);
+                assert_eq!(links[p - 1], 1);
+                Ok(edid::fixture(p, 128, STOCK))
+            })
+            .unwrap();
+            assert_eq!(on.len(), links.iter().filter(|&&x| x == 1).count() - 1);
+            for stale in 0..16 {
+                let mut images: [Vec<u8>; 4] = std::array::from_fn(|i| {
+                    edid::fixture(
+                        i + 1,
+                        if i % 2 == 0 { 128 } else { 256 },
+                        if stale & (1 << i) == 0 { STOCK } else { DTS },
+                    )
+                });
+                let mut targets: Targets = [const { None }; 4];
+                let mut order = vec![];
+                loop {
+                    let changes =
+                        plan_inputs(&inputs, false, |p| Ok(images[p - 1].clone())).unwrap();
+                    let Some(a) = changes.first() else { break };
+                    let i = a.port - 1;
+                    assert!(targets[i].is_none());
+                    if a.port == sink {
+                        assert_eq!(changes.len(), 1);
+                    } else {
+                        assert!(same_source(a, false, [links[i], 1]));
+                    }
+                    assert_eq!(sha(&images[i]), a.edit.before);
+                    images[i] = edid::build(a.port, &images[i], Offer::Stock).unwrap().1;
+                    targets[i] = Some(a.edit.after.clone());
+                    order.push(a.port);
+                }
+                let mut expected: Vec<usize> =
+                    (1..=4).filter(|p| stale & (1 << (p - 1)) != 0).collect();
+                expected.sort_by_key(|&p| p == sink);
+                assert_eq!(order, expected);
+                verify_offers(&targets, |p| Ok(images[p - 1].clone())).unwrap();
+            }
+        }
     }
 }
 

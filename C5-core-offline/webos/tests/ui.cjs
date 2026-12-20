@@ -201,10 +201,14 @@ const qt=k=>'[data-key="'+k+'"]';
       await click('nav-manage');await click('uninstall');await title('Restore TV and uninstall?');
       await click('option1');await title('Couldn’t finish');
       eq(await page.locator('.dialog').innerText().then(t=>t.includes('could not confirm all four HDMI profiles')),true);
+      eq((await page.locator('.dialog').innerText()).includes('unused input'),true);
+      eq((await calls()).filter(c=>c==='uninstall').length,1);
       await checkLayout();
     }
     await start({state:'restore_pending',mode:'power-on',fail:'disable',reason:'eARC restoration pending'},1280);
-    await heading('Restoration pending');await click('disable');await title('Restore HDMI setting?');
+    await heading('Restoration pending');
+    eq((await page.locator('.hero').innerText()).includes('driver may already be off'),true);
+    await click('disable');await title('Restore HDMI setting?');
     eq((await page.locator('.dialog').innerText()).includes('HDMI and eARC may reconnect'),true);
     await checkLayout();await click('option1');await title('Couldn’t finish');
     eq((await page.locator('.dialog').innerText()).includes('could not confirm eARC'),true);

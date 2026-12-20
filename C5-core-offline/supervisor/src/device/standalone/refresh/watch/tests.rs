@@ -260,6 +260,40 @@ fn verify_exact_image_then_allow_only_one_spontaneous_regression() {
 }
 
 #[test]
+fn low_link_allows_only_explicit_earc_withdrawal_of_known_source_offers() {
+    let mut menu = json!({"inputAudioFormatHDMI3":"bitstream"});
+    let controls = json!({"data":[{"inputType":"hdmi","ctrlType":2,"inputPort":3,"sads":FULL,"sadb":"835f0000"}]});
+    let info = json!({"arcHDMIPort":2,"edidInfo":[{"port":3,"dynamicEdid":true,"SADB":"835f0000","SADs":profile::EARLY}]});
+    let stock = edid::fixture(3, 256, profile::EARLY);
+    for offer in [Offer::Core, Offer::LimitedHd(0x44), Offer::LimitedHd(0x54)] {
+        let live = edid::build(3, &stock, offer).unwrap().1;
+        for route in [Route::Earc, Route::Arc, Route::Optical, Route::Suspend] {
+            let mut out = sink_output(route, 2);
+            for (mode, measured) in [("bitstream", true), ("bitstream", false), ("pcm", true)] {
+                out.receiver.measured_pair = measured;
+                menu["inputAudioFormatHDMI3"] = json!(mode);
+                let inputs = Inputs {
+                    menu: &menu,
+                    controls: &controls,
+                    info: &info,
+                    links: [1, 1, 0, 1],
+                    route: &out,
+                };
+                assert!(change(&inputs, 3, 2, &live, true).unwrap().is_none());
+                let action = withdraw(&inputs, 3, &live).unwrap();
+                if route == Route::Earc && measured && mode == "bitstream" {
+                    let a = action.unwrap();
+                    assert_eq!(a.edit.after, sha(&stock));
+                    assert!(same_source(&a, false, [0, 1]));
+                } else {
+                    assert!(action.is_none());
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn restore_core_after_output_change_rejects_the_return_channel() {
     let menu = json!({"inputAudioFormatHDMI3":"bitstream"});
     let controls = json!({"data":[{"inputType":"hdmi","ctrlType":2,"inputPort":3,"sads":CORE,"sadb":"835f0000"}]});

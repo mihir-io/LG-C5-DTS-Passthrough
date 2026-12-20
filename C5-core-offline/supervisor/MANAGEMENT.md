@@ -396,3 +396,39 @@ On the Optical transition the C5 initially kept both HD profiles. The first obse
 Silent DTS core at 48 kHz and DTS-HD MA at 192 kHz both reached the eARC passthrough path without a DSP reset. This checks the TV path, without a receiver listening test. Disabling eARC on this connection selected TV Speaker, so direct ARC was covered offline only. HDMI Sound Out, eARC, Pass Through and Bitstream were restored. Verbose logging was turned off and the temporary history was cleared.
 
 The viewer-overwrite case was reproduced in replay. The live input switch kept its profiles intact. This run did not exercise a cold boot or the separate two-decoder disable case described above.
+
+### Subsequent 0.1.18 power checks
+
+With Quick Start+ off and **At power on** selected, the source continued to report both DTS formats throughout a short standby and wake. During a separate cold start, uptime reset and the supervisor processes were new. The first complete EDID seen after the disconnect contained both DTS formats. The audio endpoint listed both about 0.76 seconds later. These are source observations from two runs. They do not establish audible start time or explain a later shutdown without a running supervisor.
+
+## Version 0.1.19 restoring unpowered inputs
+
+### Failure observed on 0.1.18
+
+The app reported an incomplete HDMI restore after the driver had stopped and both the saved and effective model values were back to `TrueHD`. The physical EDID on an input can survive a change to the model value. Reading the model or checking for a loaded driver alone cannot verify rollback.
+
+| Input in this incident | Source 5 V | Physical profile before cleanup | Verified recovery |
+| --- | --- | --- | --- |
+| HDMI 1 | Low | DTS and DTS-HD | Restored this input’s original audio block |
+| HDMI 2 | High | DTS and DTS-HD on the eARC return port | Restored last through the existing manager, eARC connected |
+| HDMI 3 | Low | DTS and DTS-HD | Restored this input’s original audio block |
+| HDMI 4 | High | Already clean | No write, identical full image and 144 Hz mode still enabled |
+
+Version 0.1.18 skipped inputs with no 5 V signal while planning writes. Before repairing the return port, it also required all other inputs to be clean. Retrying in that state could never get past the two stale inputs. A low signal alone does not distinguish a disconnected cable from a source that is switched off.
+
+On the C5, two individually checked requests to LG's input manager restored HDMI 1 and 3. The 0.1.18 manager could then finish the return-port step and remove the installed audio software. All four port images, the original saved configuration, the driver, startup entry and package removal were checked separately. **This was manual recovery on 0.1.18.** The 0.1.19 package was tested offline.
+
+### Scope of the repair
+
+* Only an explicit restore in the foreground manager may repair a low source. Enabling and ongoing reconciliation continue to skip it. An unpowered return port cannot authorize a write.
+* The new case requires a verified eARC receiver, Pass Through, Bitstream, matching dynamic control records and a reversible edit on the port’s own EDID. Unknown tables, wrong physical addresses and corrupt checksums still block the repair. A source carrying a previously recognized core-only or limited-rate offer can also be restored on this qualified route.
+* Two stable observations include the source level. Before sending, the manager checks the model, ownership, driver absence, power, input and return cable levels, and the complete preimage. A change during the operation stops further writes. Each successful repair must match its predicted digest. LG's service caches can lag behind the hardware.
+* The manager checks the other inputs before touching the eARC port. Its separate return recovery record and final verification of all four physical images remain mandatory. No HDMI 4 video capabilities are copied to or from any other socket.
+
+### Offline checks
+
+The [restore tests](src/device/standalone/refresh/tests.rs) cover 512 combinations of four possible return ports, eight source power patterns and sixteen stale profile patterns. They also reject a missing return link, a source appearing or disappearing between planning and publication, corrupt images and unrecognized caches. [Additional tests](src/device/standalone/refresh/watch/tests.rs) distinguish foreground withdrawal from background reconciliation.
+
+A private replay reconstructed the stale HDMI 1 and HDMI 3 images from the saved originals and matched the digests observed during the failure. The 0.1.18 planner skipped both. Version 0.1.19 predicted both original images exactly. No hardware captures are part of the regression fixtures.
+
+The native suite passed 241 unit tests and seven example tests. ARM emulation passed 239 unit tests and seven example tests. The boot lab passed 241 unit tests and ten example tests. Formatting, Clippy, the native bridge checks and 434 packaged UI assertions passed. The driver binary is unchanged from 0.1.18. A live app-initiated recovery with the new controller remains untested.

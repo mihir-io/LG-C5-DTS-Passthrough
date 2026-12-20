@@ -1,10 +1,14 @@
 # DTS Passthrough for webOS
 
-Version 0.1.18 is a development build tested on **LG OLED77C5PUA, webOS 25, firmware 33.31.69**. The latest release remains [0.1.16 with its requirements and removal steps](https://github.com/mihir-io/LG-C5-DTS-Passthrough/releases/tag/v0.1.16). This package requires a verified eARC path for automatic startup. It supports DTS core and DTS-HD Master Audio from external HDMI sources. Earlier lab tests passed DTS core over ARC and Optical. This build includes [HDMI badge support](../badges/README.md) for DTS and DTS-HD. See the [controller checks and recovery contract](../supervisor/MANAGEMENT.md).
+Version 0.1.19 is an offline development build for **LG OLED77C5PUA, webOS 25, firmware 33.31.69**. The new package has not been installed on a TV. The latest release remains [0.1.16 with its requirements and removal steps](https://github.com/mihir-io/LG-C5-DTS-Passthrough/releases/tag/v0.1.16). This package requires a verified eARC path for automatic startup. It supports DTS core and DTS-HD Master Audio from external HDMI sources. Earlier lab tests passed DTS core over ARC and Optical. This build includes [HDMI badge support](../badges/README.md) for DTS and DTS-HD. See the [controller checks and recovery contract](../supervisor/MANAGEMENT.md).
 
-## Updating to 0.1.18
+## Updating to 0.1.19
 
-Stop playback and keep the receiver/soundbar powered. The controller changed in 0.1.18. If the previous version cannot restore the TV, keep the installed audio files and receipt, update the app package and grant access if prompted. Use **Restore options** to finish removing the previous audio software. Then install the new audio software from Overview.
+Stop playback and keep the receiver/soundbar powered. The controller changed in 0.1.19. If the previous version cannot restore the TV, keep the installed audio files and receipt, update the app package and grant access if prompted. Use **Restore options** to finish removing the previous audio software. Then install the new audio software from Overview.
+
+### If restoration gets stuck
+
+The driver can be off while an HDMI input still tells sources it supports DTS. Even a powered-down source can leave that profile behind. In 0.1.19, **Retry restore** and **Restore TV and uninstall** can repair a recognized profile on an idle Bitstream input while the app is open and the original eARC connection is active. Leave the receiver/soundbar on. HDMI and eARC may reconnect briefly. The app still checks every input and keeps the installation receipt if any check fails. See [the restore tests and limitations](../supervisor/MANAGEMENT.md#version-0119-restoring-unpowered-inputs).
 
 ## Moving from 0.1.7
 
