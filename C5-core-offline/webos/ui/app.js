@@ -4,7 +4,7 @@
   const app=$('app'), modal=$('modal'), live=$('live');
   const labels={overview:'Overview',startup:'Startup',diagnostics:'Diagnostics',manage:'Manage',about:'About'};
   const modes={powerOn:'At power on',firstStream:'First DTS stream'};
-  const version='0.1.10';
+  const version='0.1.11';
   const formats='Pass DTS core over eARC, ARC or Optical.\nDTS-HD Master Audio requires eARC.';
   const escape=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const safeMode=mode=>mode==='first-stream'?'firstStream':'powerOn';
@@ -304,16 +304,16 @@
         dialog('Installation complete',txt('Your original HDMI setting is saved. DTS remains off until you enable it.')+
           pair('Startup mode',modeName()),[['Done',dismiss],['Enable DTS',()=>{dismiss();act('enable');},'primary']]);
       } else if(!document.hidden && s.page==='active' && (nextMode || ['powerOn','firstStream'].includes(method))) {
-        // Enabling audio is complete. Failure to read the optional badge
-        // menu must not undo it or imply that activation failed.
-        working('DTS enabled','Checking HDMI inputs');
+        // Audio has already been enabled. A hidden panel that fails to
+        // preload must never trigger a second activation or a visible launch.
+        working('DTS enabled','Refreshing all four HDMI panels in the background');
+        let ready=false;
         try {
-          const inputs=await TV.request('soundRead');
-          if(document.hidden) dismiss();
-          else chooseBadgeInput(inputs,true);
-        } catch(_) {
-          info('DTS enabled',txt('To set up HDMI badges later, choose Refresh HDMI badges in Manage.'));
-        }
+          const result=await TV.request('prepareBadges');
+          ready=result.complete===true;
+        } catch(_) { /* Manual refresh remains available. */ }
+        dismiss();
+        if(!document.hidden) toast(ready?'HDMI panels refreshed':'For missing badges, use Refresh HDMI badges in Manage.');
       } else {
         dismiss();
         toast(nextMode?'Startup mode updated':({grant:'Access verified',powerOn:'Startup requested',firstStream:'Startup requested',
@@ -393,12 +393,12 @@
     preview();
   }
 
-  function chooseBadgeInput({returnPort},setup=false) {
+  function chooseBadgeInput({returnPort}) {
     if(![1,2,3,4].includes(returnPort)) {
       info('Check HDMI connection',txt('The TV has not identified its audio return port. Check the receiver/soundbar connection and try again.'));
       return;
     }
-    const options=[[setup?'Later':'Cancel',dismiss]];
+    const options=[['Cancel',dismiss]];
     for(const port of [1,2,3,4].filter(p=>p!==returnPort)) {
       const input='HDMI '+port;
       options.push([input,()=>confirm('Reopen '+input+'?',
@@ -415,8 +415,7 @@
           finally {s.pending=false;}
         })]);
     }
-    dialog(setup?'Set up HDMI badges':'Refresh HDMI badges',txt(setup?
-      'DTS is enabled. Choose your player’s input to open it with the updated HDMI panel. You can also do this later in Manage.':
+    dialog('Refresh HDMI badges',txt(
       'Choose the source with a missing badge. The TV will reopen it and check that the panel reads the badge data.')+
       txt('HDMI '+returnPort+' is reserved for audio return.'),options,{cls:'wide'});
   }
@@ -443,7 +442,7 @@
       case 'install':
         confirm('Install audio software?', 'This adds the driver, supervisor and startup entry to the TV. An installation receipt saves the original HDMI setting. DTS stays off until you enable it.', 'Install',()=>change('install'));break;
       case 'enable':
-        confirm('Enable DTS?', 'Startup mode  ·  '+modeName()+'\n\nThe TV will save TrueHD+dts and allow the experimental driver to load. HDMI sources may reconnect briefly. Disable DTS to restore the original setting.', 'Enable DTS',()=>change(s.choice));break;
+        confirm('Enable DTS?', 'Startup mode  ·  '+modeName()+'\n\nThe TV will save TrueHD+dts and allow the experimental driver to load. HDMI sources may briefly reconnect. Badges refresh in the background. Disable DTS to restore the original setting.', 'Enable DTS',()=>change(s.choice));break;
       case 'powerOn': case 'firstStream':
         if(active() && id!==s.choice) {
           if(needsHelp()){toast('Restore the previous installation in Manage first.');return;}

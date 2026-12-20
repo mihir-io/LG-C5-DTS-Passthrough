@@ -4,7 +4,7 @@
 
 The [webOS app](C5-core-offline/webos/README.md) targets a rooted **LG OLED77C5PUA running webOS 25, firmware 33.31.69**. Automatic startup requires Homebrew Channel, the verified kernel and configuration, and a matching eARC receiver/soundbar. The app checks the TV before installation.
 
-**0.1.10 is in testing.** This branch adds [release checks for stopped HDMI sources](C5-core-offline/supervisor/MANAGEMENT.md#version-0110-manager-release) and [HDMI badge setup](C5-core-offline/badges/README.md#cached-panels). The download above remains the 0.1.8 prerelease.
+**0.1.11 is in testing.** Enabling DTS or changing startup mode prepares [all four HDMI panels in the background](C5-core-offline/badges/README.md#cached-panels). Manual refresh remains in Manage. See the [C5 test results](C5-core-offline/supervisor/MANAGEMENT.md#version-0111-background-hdmi-panels). The download above remains the 0.1.8 prerelease.
 
 **0.1.8 introduces a new webOS app ID and experimental DTS and DTS-HD badges.** It passed offline checks and still needs live validation. To upgrade from 0.1.7, disable DTS, use **Manage → Restore TV and uninstall** in the previous version, then remove the old app before installing the new IPK. See [migration and setup](C5-core-offline/webos/README.md#moving-from-017).
 

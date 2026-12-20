@@ -24,6 +24,7 @@
     X(verboseOff,  "verbose",  "off") \
     X(verboseClear,"verbose",  "clear") \
     X(verboseShow, "verbose",  "show") \
+    X(prepareBadges, "prepare-badges", NULL) \
     X(badgeHdmi1, "badge", "1") \
     X(badgeHdmi2, "badge", "2") \
     X(badgeHdmi3, "badge", "3") \

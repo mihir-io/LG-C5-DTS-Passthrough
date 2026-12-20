@@ -255,3 +255,24 @@ Times include polling and profile verification. Neither test switched inputs bet
 The installed executable also replayed 19 recordings on the TV. All 2,249 decisions matched the builder output byte for byte. Each of 34 synthetic fault sequences stopped on the expected observation with the expected reason. No faults were introduced into the live audio path.
 
 After these tests LG's package manager removed the control app and service. The app was absent from the registration list and its application, package and service directories were gone. A clean installation of the same IPK matched all 24 manifest hashes. The original model and all four HDMI profiles were intact. The source on HDMI 3 independently read its original EDID. The clean install left the audio software uninstalled, with no managed launcher, loaded driver, startup job or active panel overlay.
+
+## Version 0.1.11 background HDMI panels
+
+**Enable DTS** and a change of startup mode now request one [background refresh](src/device/launcher/app/badge/refresh/background.rs) after successful activation. The service accepts an empty request from the manager. The Rust controller checks the installation, session state, foreground app and mounted panel. The four viewers are prepared in order, including the viewer for the eARC socket. The [manual action](src/device/launcher/app/badge/refresh.rs) in Manage retains its separate confirmation, skips the return socket and can open the chosen input.
+
+### C5 checks
+
+On firmware 33.31.69 the package installer updated the manager and all 24 files matched the IPK. The packaged controller ran the enable and background refresh operations over SSH with the app in front. The button flow was exercised separately against the UI extracted from that IPK with a simulated service. A request while DTS was disabled was rejected.
+
+| Startup setting | New hidden viewers that opened the mounted QML | Time for badge preparation | Foreground observed |
+| --- | --- | --- | --- |
+| First DTS stream | HDMI 1, 2, 3 and 4 | 7.36 s | DTS Passthrough |
+| At power on | HDMI 1, 2, 3 and 4 | 7.14 s | DTS Passthrough |
+
+Both runs returned all four IDs. Each viewer had a new process with the matching HDMI app identity and partial preload mode. The live TV process retained its identity. The same preload marker was restored, eARC remained connected and the DSP reset count stayed at zero. Between modes, disable restored TrueHD and all four starting EDIDs. After the second run the selected policy was power-on and the supervisor was waiting for HDMI audio.
+
+These checks cover preparation while the manager is in front. They do not verify the pixels of a subsequently opened banner, uninterrupted playback, or cache retention after a restart. No HDMI input was selected for this test. Enabling the audio feature can still renegotiate an existing source. The previous version's release check also waited while webOS reported Screen Saver. Waking the same app allowed normal retirement.
+
+After the package update, Homebrew access and the saved mode were verified. A generic failure dialog cleared after refreshing status. In an offline reproduction a busy status read immediately after an access grant produced that same dialog even when the next read succeeded. The precise error from the TV was unavailable.
+
+The builder passed 217 native and 215 emulated ARM unit tests, plus seven example tests on each architecture. The packaged UI passed 338 assertions. The C5 ran 42 focused tests, reproduced 2,249 decisions across 19 recordings and matched 34 simulated fault rejections.

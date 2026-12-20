@@ -45,6 +45,10 @@ function mock(init) {
     if(!uri.startsWith(app)||JSON.stringify(body)!=='{}') throw Error('unexpected service call');
     const method=uri.slice(app.length);
     if(store.fail===method) return {data:{ok:false,reason:store.reason||'model restoration not confirmed'}};
+    if(method==='prepareBadges') {
+      if(store.state==='armed') store.state=store.mode==='power-on'?'loaded':'waiting';
+      return {data:{complete:!store.cached,prepared:store.cached?[1,2,4]:[1,2,3,4]}};
+    }
     if(/^badgeHdmi[134]$/.test(method)) return {data:{requested:true,readerObserved:!store.cached}};
     if(method==='soundRead') return {data:{settings:{...store.settings},returnPort:2,
       link:!store.unconfirmed&&store.settings.soundOutput==='external_arc'?(store.settings.eArcSupport==='on'?'eARC':'ARC'):null}};
@@ -81,7 +85,7 @@ function mock(init) {
       case 'install':store.state='disabled';return {data:{installed:true,activationRequested:false}};
       case 'firstStream':case 'powerOn':
         store.mode=method==='powerOn'?'power-on':'first-stream';
-        store.state=method==='powerOn'?'loaded':'waiting';
+        store.state=store.armFirst?'armed':method==='powerOn'?'loaded':'waiting';
         return {data:{startup:'requested',mode:store.mode}};
       case 'disable':case 'uninstall':
         if(store.wait>0) {store.wait--;store.state='disabling';return {data:{complete:false,retryAfterQuiet:true}};}

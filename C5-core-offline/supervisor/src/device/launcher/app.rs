@@ -135,11 +135,7 @@ fn lifecycle(phase: Option<&str>, veto: Request, busy: bool, driver: bool) -> &'
 fn status(d: Store) -> Result<Value> {
     let receipt = disk(d.status())?;
     let request = disk(d.request())?;
-    let busy = match d.lock() {
-        Ok(_) => false,
-        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => true,
-        _ => return Err("unavailable state"),
-    };
+    let busy = disk(d.busy())?;
     let driver = owner()? != 0;
     let input = Frame::input().ok();
     let format = input.as_ref().and_then(|f| {
@@ -267,6 +263,7 @@ fn manage(args: &[String]) -> Result<Value> {
     match (verb, args.len()) {
         ("support", 1) => return Ok(support::export()),
         ("sound", 2) => return sound::command(&args[1]),
+        ("prepare-badges", 1) => return badge::prepare_inputs(),
         ("badge", 2) if matches!(args[1].as_str(), "1" | "2" | "3" | "4") => {
             return badge::open_input(&args[1])
         }
@@ -381,6 +378,7 @@ mod tests {
             vec![],
             vec!["run"],
             vec!["guard-preload"],
+            vec!["prepare-badges", "1"],
             vec!["badge", "5"],
             vec!["badge", "2", "1"],
             vec!["install", "extra"],

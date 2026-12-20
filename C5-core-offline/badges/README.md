@@ -1,10 +1,12 @@
 # HDMI information badges
 
-## Packaged display support in 0.1.10
+## Packaged display support in 0.1.11
 
 LG already has artwork for these formats. On the tested C5, LG reported an unknown badge codec even while the HDMI hardware and eARC path were carrying DTS. The [Rust supervisor](../supervisor/src/device/launcher/app/badge.rs) now supplies the missing display value in both startup modes. The kernel audio module is unchanged.
 
-When enabling DTS, choose the source under **Set up HDMI badges**. This step is optional. Expand the HDMI input details while audio is playing. If an old panel has no badge, open **DTS Passthrough → Manage → Refresh HDMI badges**, choose the source and confirm. The app omits the TV's audio return port. The action can briefly interrupt picture and sound. A new input process or reboot can bring back a cached panel. A missing badge alone does not diagnose an audio failure.
+**Enable DTS** prepares all four HDMI panels in the background. Leave the manager open until the progress message clears. The same refresh runs when you change the startup mode of an enabled installation. The manager stays in front and there is no input picker during either operation.
+
+If a badge is missing during playback, open **Manage → Refresh HDMI badges**, choose the affected input and confirm. This manual fallback opens that input and may briefly interrupt picture and sound. It excludes the audio return port. A new process or a reboot can bring back an older panel. A missing badge alone does not diagnose an audio failure.
 
 | Condition | What the expanded panel shows |
 | --- | --- |
@@ -22,9 +24,15 @@ When enabling DTS, choose the source under **Set up HDMI badges**. This step is 
 
 ### Cached panels
 
-LG can resume an HDMI app from a saved process without reading the current QML. The [manual refresh](../supervisor/src/device/launcher/app/badge/refresh.rs) requires the management app in front, the current installation, an active or listening session, and the verified overlay. Only the explicitly chosen background HDMI app can be closed. A separate process temporarily moves the empty preload marker in RAM for the launch and restores the same inode on completion, pipe closure or a four-second deadline. A conflicting file is never overwritten. Ordinary playback never closes an app or suspends preloading. No HDMI service restart is used.
+LG can resume an HDMI app from a saved process without reading the current QML. Both refresh paths verify the installed release, confirm the manager is in front and wait until the supervisor is listening or loaded with the verified overlay attached.
 
-Starting in 0.1.10, the panel opens the RAM record when an HDMI input becomes active, even with a native PCM or Dolby label. Repeated polling and fallback rendering still require a missing or unknown native codec. The controller watches for a read of the record during the requested launch and checks which input reached the foreground. A successful launch alone no longer counts as confirmation. A read confirms access to the data. Checking the displayed label still requires a live stream.
+The [automatic path](../supervisor/src/device/launcher/app/badge/refresh/background.rs) handles HDMI 1 through 4 one at a time. It closes a cached viewer, waits for its exit and uses LG's partial preload with hidden launch and no splash. It also prepares the viewer for the return socket. This only touches the viewer. It has no operation to select that input, change the return link, adjust sound settings or restart an HDMI service. The separate audio enable step can still cause a source to reconnect when its advertised formats change.
+
+For each viewer the controller observes a new open of the mounted QML file after its own verification reads. It checks that the process was launched in partial mode for the expected HDMI app, then checks all four process IDs again at the end. Losing the manager or session stops the operation. An incomplete refresh leaves audio enabled and directs the user to Manage. Ordinary playback and unattended boot do not run this batch.
+
+The [shared launch guard](../supervisor/src/device/launcher/app/badge/refresh.rs) temporarily moves the empty preload marker in RAM for one launch and restores the same inode on completion, pipe closure or a four-second deadline. A conflicting file is never overwritten.
+
+The panel opens the RAM record when an HDMI input becomes active, even with a native PCM or Dolby label. Repeated polling and fallback rendering still require a missing or unknown native codec. For manual refresh, the controller watches for a read of the record during the requested launch and checks which input reached the foreground. A successful launch alone no longer counts as confirmation. A read confirms access to the data. Checking the displayed label still requires a live stream.
 
 ### Tests and limits
 

@@ -1,7 +1,8 @@
-//! A cached HDMI process may never read the mounted QML. Only a confirmed
-//! action from Manage can reopen a background input. Never close the active
-//! input, restart the HDMI service, or leave preloading disabled on purpose.
+//! Only the manual Manage action may foreground an HDMI input. Automatic
+//! refresh uses the TV's hidden preload path while the manager stays in front.
+mod background;
 use super::*;
+pub(in crate::device::launcher::app) use background::prepare_inputs;
 use rustix::fs::{renameat_with, RenameFlags, CWD};
 
 const MARKER: &str = "/tmp/criu_enable";
@@ -141,7 +142,7 @@ fn launch_and_confirm(id: &str) -> Result<()> {
     }
 }
 
-fn fresh_launch(id: &str) -> Result<()> {
+fn with_fresh_panel<T>(launch: impl FnOnce() -> Result<T>) -> Result<T> {
     if Path::new(MARKER)
         .symlink_metadata()
         .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
@@ -150,7 +151,7 @@ fn fresh_launch(id: &str) -> Result<()> {
             !disk(Path::new(SAVED).try_exists())?,
             "preload pause in progress",
         )?;
-        return launch_and_confirm(id);
+        return launch();
     }
     let mut child = Command::new(disk(std::env::current_exe())?)
         .args(["--c5-app", "guard-preload"])
@@ -168,7 +169,7 @@ fn fresh_launch(id: &str) -> Result<()> {
             events.recv_timeout(Duration::from_secs(6)).as_deref() == Ok("paused"),
             "preload not paused",
         )?;
-        launch_and_confirm(id)
+        launch()
     })();
     drop(child.stdin.take());
     check(
@@ -178,14 +179,67 @@ fn fresh_launch(id: &str) -> Result<()> {
     launch
 }
 
-fn running(id: &str) -> Result<bool> {
+fn viewer(id: &str) -> Result<Option<Value>> {
     let list = luna("running", json!({}))?;
     let apps = list["running"].as_array().ok_or("no app list")?;
     check(
         apps.iter().all(|item| item["id"].is_string()),
         "invalid app list",
     )?;
-    Ok(apps.iter().any(|item| item["id"] == id))
+    let mut matches = apps.iter().filter(|item| item["id"] == id);
+    let entry = matches.next().cloned();
+    check(matches.next().is_none(), "ambiguous HDMI app")?;
+    Ok(entry)
+}
+
+fn session(d: &Store) -> Result<&'static str> {
+    Ok(lifecycle(
+        disk(d.status())?.map(|s| s.0),
+        disk(d.request())?,
+        disk(d.busy())?,
+        owner()? != 0,
+    ))
+}
+
+fn eligible(d: &Store) -> Result<()> {
+    check(
+        matches!(session(d)?, "waiting" | "loaded"),
+        "DTS is not ready",
+    )?;
+    valid_dir()?;
+    check(foreground()? == "manager", "open the audio app")
+}
+
+// Enable can return before the listener has attached the verified panel.
+// Never rely on a fixed delay or close an input during a pending shutdown.
+fn wait_for_panel(d: &Store) -> Result<()> {
+    let deadline = now() + 8_000_000;
+    loop {
+        check(foreground()? == "manager", "open the audio app")?;
+        match session(d)? {
+            "waiting" | "loaded" if valid_dir().is_ok() => return Ok(()),
+            "armed" | "waiting" | "starting_or_releasing" | "loaded" if now() < deadline => {
+                sleep(240)
+            }
+            "waiting" | "loaded" => return Err("panel not attached"),
+            _ => return Err("DTS is not ready"),
+        }
+    }
+}
+
+fn close_cached(id: &str, d: &Store) -> Result<bool> {
+    if viewer(id)?.is_some() {
+        eligible(d)?;
+        luna("close-input", json!({"id":id}))?;
+        for _ in 0..8 {
+            sleep(150);
+            if viewer(id)?.is_none() {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
+    }
+    Ok(true)
 }
 fn input_id(port: &str, back: &Value) -> Result<String> {
     let n = match port {
@@ -208,56 +262,21 @@ pub(in crate::device::launcher::app) fn open_input(port: &str) -> Result<Value> 
     let app = self_bytes()?;
     l.verify(&app)?;
     support::target()?;
-    let eligible = || -> Result<()> {
-        check(
-            matches!(
-                status(store_for(&l.root, &app)?)?["state"].as_str(),
-                Some("waiting" | "loaded")
-            ),
-            "DTS is not ready",
-        )?;
-        valid_dir()?;
-        check(foreground()? == "manager", "open the audio app")
-    };
+    let d = store_for(&l.root, &app)?;
     let id = input_id(port, &luna("info", json!({}))?["arcHDMIPort"])?;
-    // A request immediately after Enable can precede overlay setup.
-    // Do not close anything until the listener or resident owner and
-    // panel are both present. Leaving the manager cancels the request.
-    let deadline = now() + 8_000_000;
-    loop {
-        check(foreground()? == "manager", "open the audio app")?;
-        let phase = status(store_for(&l.root, &app)?)?;
-        match phase["state"].as_str() {
-            Some("waiting" | "loaded") if valid_dir().is_ok() => break,
-            Some("armed" | "waiting" | "starting_or_releasing" | "loaded") if now() < deadline => {
-                sleep(240)
-            }
-            Some("waiting" | "loaded") => return Err("panel not attached"),
-            _ => return Err("DTS is not ready"),
-        }
-    }
-    eligible()?;
+    wait_for_panel(&d)?;
+    eligible(&d)?;
     check(
         input_id(port, &luna("info", json!({}))?["arcHDMIPort"])? == id,
         "check HDMI return port",
     )?;
-    if running(&id)? {
-        check(foreground()? == "manager", "open the audio app")?;
-        luna("close-input", json!({"id":id}))?;
-        for _ in 0..8 {
-            sleep(220);
-            if !running(&id)? {
-                break;
-            }
-        }
-        check(!running(&id)?, "HDMI app still open")?;
-    }
-    eligible()?;
+    check(close_cached(&id, &d)?, "HDMI app still open")?;
+    eligible(&d)?;
     check(
         input_id(port, &luna("info", json!({}))?["arcHDMIPort"])? == id,
         "check HDMI return port",
     )?;
-    fresh_launch(&id)?;
+    with_fresh_panel(|| launch_and_confirm(&id))?;
     Ok(json!({"requested":true,"readerObserved":true}))
 }
 

@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod evidence;
 mod panel;
 mod refresh;
-pub(super) use refresh::{open_input, preload_guard};
+pub(super) use refresh::{open_input, preload_guard, prepare_inputs};
 
 const TARGET:&str="/usr/palm/applications/com.webos.app.inputcommon/qml/Interfaces/InputBannerInterfaces/InputDetailBannerController.qml";
 const DIR: &str = "/tmp/c5-dts-panel";

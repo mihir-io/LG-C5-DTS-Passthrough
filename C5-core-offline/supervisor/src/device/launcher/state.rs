@@ -92,6 +92,16 @@ impl Store {
         require(fs::fstatfs(&self.dir)?.f_type == 0xef53)?;
         self.dir.sync_all()
     }
+    // Status readers may sample the same store several times. Never
+    // retain a lock between samples or while preparing an HDMI panel.
+    pub(super) fn busy(&self) -> io::Result<bool> {
+        self.check_dir()?;
+        match self.dir.try_lock().map_err(io::Error::from) {
+            Ok(()) => self.dir.unlock().map(|()| false),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(true),
+            Err(e) => Err(e),
+        }
+    }
     pub(super) fn lock(self) -> io::Result<Locked> {
         self.dir.try_lock()?;
         self.check_dir()?;

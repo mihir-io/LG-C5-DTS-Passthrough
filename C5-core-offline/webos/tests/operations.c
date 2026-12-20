@@ -28,6 +28,10 @@ int main(void) {
     }
     assert(!strcmp(lookup(APP_ID,"verboseOff","{}")->arg,"off"));
     assert(!strcmp(lookup(APP_ID,"verboseClear","{}")->arg,"clear"));
+    const struct operation *hidden=lookup(APP_ID,"prepareBadges","{}");
+    assert(hidden && !strcmp(hidden->verb,"prepare-badges") && !hidden->arg);
+    assert(!available(hidden,false));
+    assert(!lookup(APP_ID,"prepareBadges","{\"port\":1}"));
     assert(!lookup(APP_ID,"badgeHdmi5","{}"));
     assert(!lookup(APP_ID,"guard-preload","{}"));
     assert(!lookup(APP_ID,"badgeHdmi1","{\"port\":2}"));
