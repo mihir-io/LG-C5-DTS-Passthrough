@@ -1,6 +1,10 @@
 # DTS Passthrough for webOS
 
-Version 0.1.16 is an experimental control app for **LG OLED77C5PUA, webOS 25, firmware 33.31.69**. Read the [0.1.8 prerelease requirements and removal steps](https://github.com/mihir-io/LG-C5-DTS-Passthrough/releases/tag/v0.1.8) before installing. This package requires a verified eARC path for automatic startup. It supports DTS core and DTS-HD Master Audio from external HDMI sources. Earlier lab tests passed DTS core over ARC and Optical. This build includes [HDMI badge support](../badges/README.md) for DTS and DTS-HD. See the [controller checks and recovery contract](../supervisor/MANAGEMENT.md).
+Version 0.1.16 is an experimental control app for **LG OLED77C5PUA, webOS 25, firmware 33.31.69**. Read the [0.1.16 release requirements and removal steps](https://github.com/mihir-io/LG-C5-DTS-Passthrough/releases/tag/v0.1.16) before installing. This package requires a verified eARC path for automatic startup. It supports DTS core and DTS-HD Master Audio from external HDMI sources. Earlier lab tests passed DTS core over ARC and Optical. This build includes [HDMI badge support](../badges/README.md) for DTS and DTS-HD. See the [controller checks and recovery contract](../supervisor/MANAGEMENT.md).
+
+## Updating to 0.1.16
+
+You can update 0.1.15 in place. The app may ask you to allow TV access again. For earlier versions, stop playback, disable DTS and complete **Manage → Restore TV and uninstall** before upgrading. Keep the receipt until restoration completes.
 
 ## Moving from 0.1.7
 
@@ -96,5 +100,5 @@ The package build checks the input pair, exercises service dispatch, builds the 
 - **Version 0.1.11.** Both startup modes prepared all four HDMI panels in the background with the manager in front. See [measurements and limits](../supervisor/MANAGEMENT.md#version-0111-background-hdmi-panels).
 - **Version 0.1.12, offline.** The packaged UI passed 368 assertions. During a simulated busy status read after an access grant the app recovered with a second read. Two failed reads produced a status warning. A rejected operation still showed a failure. Both startup modes ran badge preparation once after a transient verification failure. The native service, Rust supervisor and kernel module match 0.1.11 byte for byte.
 - **Version 0.1.15.** Four live DTS-HD MA sessions ended through the manager in both startup modes, including cases where the source kept playing. An additional First DTS stream startup needed recovery before the successful retry. See [timing, checks and limitations](../supervisor/MANAGEMENT.md#version-0115-background-hdmi-release).
-- **Version 0.1.16, offline.** The packaged UI passed 420 assertions. Repeated service checks keep the dialog, phase caption and remote focus in place. The audio service, supervisor and kernel module match 0.1.15 byte for byte.
+- **Version 0.1.16.** The IPK was installed on the reference C5. The packaged UI passed 420 offline assertions. Repeated service checks keep the dialog, phase caption and remote focus in place. The audio service, supervisor and kernel module match 0.1.15 byte for byte.
 - **Still to test on this release** — cold boot and extended standby with the packaged badge reader.
