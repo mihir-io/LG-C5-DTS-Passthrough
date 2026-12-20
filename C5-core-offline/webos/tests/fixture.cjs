@@ -92,7 +92,7 @@ function mock(init) {
         store.state=store.armFirst?'armed':method==='powerOn'?'loaded':'waiting';
         return {data:{startup:'requested',mode:store.mode}};
       case 'disable':case 'uninstall':
-        if(store.wait>0) {store.wait--;store.state='disabling';return {data:{complete:false,retryAfterQuiet:true}};}
+        if(store.wait>0) {store.wait--;store.state='disabling';return {data:{complete:false,retryAfterQuiet:true,waitReason:store.waitReason}};}
         store.mode=null;
         store.state=method==='disable'?'disabled':'not_installed';
         return {data:{complete:true,hdmiProfilesVerified:!store.unverified}};

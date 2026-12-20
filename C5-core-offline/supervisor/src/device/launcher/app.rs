@@ -342,7 +342,13 @@ fn manage(args: &[String]) -> Result<Value> {
                 l.remove(&installed)
             },
             verb == "uninstall",
-        ),
+        )
+        .map(|mut reply| {
+            if reply["retryAfterQuiet"] == true {
+                reply["waitReason"] = json!(startup::release_progress());
+            }
+            reply
+        }),
         _ => Err("unsupported operation"),
     }
 }

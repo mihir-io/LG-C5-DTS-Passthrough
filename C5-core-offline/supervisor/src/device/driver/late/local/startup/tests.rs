@@ -40,7 +40,10 @@ fn stale_clock_release_requires_a_complete_stopped_graph() {
         edid: STOCK3.into(),
         input1: STOCK1.into(),
     };
-    let bound = |f: &Frame| stopped_port(f, "manager", true, 37);
+    let bound = |f: &Frame| {
+        retained_encoded_port(f, "manager", true, 37)
+            .or_else(|| drained_slot(f, "manager", true, 37).map(|(_, port)| port))
+    };
     for n in 1..=4 {
         frame.decoders[1][0] = format!("HDMI_PORT{}", driver_index(n).unwrap());
         assert_eq!(bound(&frame), Some(n));
@@ -60,7 +63,8 @@ fn stale_clock_release_requires_a_complete_stopped_graph() {
         ("home", true, 37),
         ("1", true, 37),
     ] {
-        assert!(stopped_port(&frame, front, release, id).is_none());
+        assert!(retained_encoded_port(&frame, front, release, id).is_none());
+        assert!(drained_slot(&frame, front, release, id).is_none());
     }
     for (slot, k, v) in [
         (1, 1, "1"),
@@ -87,8 +91,8 @@ fn stale_clock_release_requires_a_complete_stopped_graph() {
         frame.hdmi[2] = label.into();
         frame.hdmi[3] = rate.into();
         assert_eq!(bound(&frame), Some(4));
-        assert!(stopped_port(&frame, "manager", false, 37).is_none());
-        assert!(stopped_port(&frame, "4", true, 37).is_none());
+        assert!(retained_encoded_port(&frame, "manager", false, 37).is_none());
+        assert!(retained_encoded_port(&frame, "4", true, 37).is_none());
         let mut active = frame.clone();
         active.decoders[1][1] = "1".into();
         assert_eq!(bound(&active), None);
@@ -288,11 +292,11 @@ fn parked_manager_frame() -> Frame {
 }
 
 #[test]
-fn stopped_pcm_requires_two_bound_muted_slots_and_the_retiring_manager() {
+fn stopped_pcm_requires_distinct_bound_muted_slots_for_two_open_decoders() {
     let frame = parked_manager_frame();
     let port = |f: &Frame| parked_pcm_port(f, "manager", true, 37);
     assert!(idle_state(&frame, 1).is_none());
-    assert!(stopped_port(&frame, "manager", true, 37).is_none());
+    assert!(retained_encoded_port(&frame, "manager", true, 37).is_none());
     for source in 1..=4 {
         for other in 1..=4 {
             let mut f = frame.clone();
@@ -698,6 +702,176 @@ fn manager_stale_hd_clock_does_not_select_the_prior_pcm_input() {
         assert_eq!(slot(&g), Some((i, 1)));
         g.decoders[i][3] = "PCM".into();
         assert!(slot(&g).is_none());
+        f.decoders.swap(0, 1);
+        rows.swap(0, 1);
+    }
+}
+
+// The TV reports the incoming carrier separately from the decoder graph.
+// A completely closed second slot must not make a stopped PCM graph
+// ineligible for retirement. It must not authorize startup, either.
+pub(super) fn one_closed() -> (Frame, [String; 2]) {
+    let (mut f, mut rows) = drained_fixture();
+    f.hdmi = ["1", "1", "PCM", "768000", "23296", "140625"].map(str::to_owned);
+    f.arc_fields = json!({"Underflow":"34366"});
+    rows[0] = rows[0].replace("UserCodec=EAC3", "UserCodec=PCM");
+    f.decoders[1] = CLOSED_SLOT.map(str::to_owned);
+    rows[1] = rows[1]
+        .replace("Open=1", "Open=0")
+        .replace("Mute=1", "Mute=0")
+        .replace("Connect=HDMI_PORT1", "Connect=UNKNOWN");
+    f.decoders.swap(0, 1);
+    rows.swap(0, 1);
+    (f, rows)
+}
+
+#[test]
+fn release_does_not_treat_carrier_rate_as_current_decoder_rate() {
+    let (mut f, mut rows) = one_closed();
+    let a = Link {
+        audio: 236040,
+        video: 236040,
+        generation: [205, 109, 0, 97],
+    };
+    let b = Link {
+        audio: 236055,
+        video: 236055,
+        ..a
+    };
+    let select = |f: &Frame| drained_slot(f, "manager", true, 37);
+    assert!(idle_state(&f, 1).is_none());
+    assert!(drained_transport(&f.hdmi, a, b, 250000).is_ok());
+    for port in 1..=4 {
+        let name = format!("HDMI_PORT{}", 4 - port);
+        rows[1] = rows[1].replace(
+            &format!("Connect={}", f.decoders[1][0]),
+            &format!("Connect={name}"),
+        );
+        f.decoders[1][0] = name;
+        for hz in ["768000", "192000", "96000", "48000", "44100", "32000"] {
+            f.hdmi[3] = hz.into();
+            for slot in [1, 0] {
+                assert_eq!(select(&f), Some((slot, port)));
+                let frame = drained_frame(f.clone(), slot, [&rows[0], &rows[1]]).unwrap();
+                assert!(drained_slot(&f, "manager", false, 37).is_none());
+                assert!(drained_slot(&f, "home", true, 37).is_none());
+                assert!(drained_slot(&f, "manager", true, 56).is_none());
+                for i in 0..2 {
+                    let mut g = f.clone();
+                    g.decoders[i][1] = "1".into();
+                    assert!(select(&g).is_none());
+                    for (before, after) in [
+                        ("Start=0", "Start=1"),
+                        ("SrcBitrate=0", "SrcBitrate=1"),
+                        ("SrcCodec=UNKNOWN", "SrcCodec=DTS_HD"),
+                        ("SrcSamplingRate=0", "SrcSamplingRate=48000"),
+                        ("OutputCodec=PCM", "OutputCodec=DTS"),
+                    ] {
+                        let mut bad = rows.clone();
+                        bad[i] = bad[i].replace(before, after);
+                        assert!(drained_frame(f.clone(), slot, [&bad[0], &bad[1]]).is_err());
+                    }
+                }
+                let mut g = f.clone();
+                g.decoders[slot][2] = "0".into();
+                assert!(select(&g).is_none());
+                let mut changed = f.clone();
+                changed.hdmi[3] = "88199".into();
+                assert_ne!(
+                    frame,
+                    drained_frame(changed, slot, [&rows[0], &rows[1]]).unwrap()
+                );
+                f.decoders.swap(0, 1);
+                rows.swap(0, 1);
+            }
+        }
+    }
+    for (i, v) in [
+        (0, "0"),
+        (1, "0"),
+        (2, "DTS_HD"),
+        (2, "UNKNOWN"),
+        (3, "0"),
+        (3, "bad"),
+        (4, "0"),
+        (5, "0"),
+    ] {
+        let mut g = f.clone();
+        g.hdmi[i] = v.into();
+        assert!(select(&g).is_none());
+    }
+}
+
+#[test]
+fn disconnected_requires_both_closed_and_empty_unmodified_outputs() {
+    let (mut f, rows) = one_closed();
+    f.decoders[1] = f.decoders[0].clone();
+    f.hdmi = ["0", "0", "UNKNOWN", "0", "0", "0"].map(str::to_owned);
+    let closed = |f: &Frame| disconnected(f, "manager", true, 37);
+    assert!(closed(&f));
+    assert_eq!(
+        checked_requests(&f, [&rows[0], &rows[0]]).unwrap(),
+        ["UNKNOWN", "UNKNOWN"]
+    );
+    assert!(checked_requests(&f, [&rows[0], &rows[1]]).is_err());
+    assert!(!disconnected(&f, "manager", false, 37));
+    assert!(!disconnected(&f, "home", true, 37));
+    assert!(!disconnected(&f, "manager", true, 77));
+    for i in 0..6 {
+        let mut g = f.clone();
+        g.hdmi[i] = "1".into();
+        assert!(!closed(&g));
+        for j in 0..2 {
+            let mut g = f.clone();
+            g.decoders[j][i] = "1".into();
+            assert!(!closed(&g));
+        }
+    }
+    for output in [1, 2, 3, 4] {
+        let mut g = f.clone();
+        match output {
+            1 => g.outputs.1[2] = "1".into(),
+            2 => g.outputs.2[5] = "2".into(),
+            3 => g.outputs.3[2] = "2".into(),
+            _ => g.outputs.2[3] = "Pass-Through".into(),
+        }
+        assert!(!closed(&g));
+    }
+}
+
+#[test]
+fn parked_stereo_with_closed_peer_requires_stopped_pcm_and_consistent_reports() {
+    let (mut f, mut rows) = one_closed();
+    let pcm = parked_manager_frame();
+    f.outputs = pcm.outputs;
+    f.hdmi = pcm.hdmi;
+    f.decoders[1][3] = "PCM".into();
+    rows[1] = rows[1]
+        .replace("CurCodec=UNKNOWN", "CurCodec=PCM")
+        .replace("SrcCodec=UNKNOWN", "SrcCodec=PCM")
+        .replace("SrcSamplingRate=0", "SrcSamplingRate=48000");
+    for slot in [1, 0] {
+        let port = |f: &Frame| parked_pcm_port(f, "manager", true, 37);
+        assert_eq!(port(&f), Some(1));
+        assert_eq!(
+            checked_requests(&f, [&rows[0], &rows[1]]).unwrap()[slot],
+            "PCM"
+        );
+        assert_eq!(parked_pcm_port(&f, "manager", false, 37), None);
+        assert_eq!(parked_pcm_port(&f, "home", true, 37), None);
+        for i in 0..2 {
+            let mut bad = f.clone();
+            bad.decoders[i][1] = "1".into();
+            assert!(port(&bad).is_none());
+            let mut r = rows.clone();
+            r[i] = r[i].replace("SrcBitrate=0", "SrcBitrate=1");
+            assert!(checked_requests(&f, [&r[0], &r[1]]).is_err());
+        }
+        for (index, value) in [(2, "0"), (3, "DTS_HD"), (4, "6"), (5, "0")] {
+            let mut bad = f.clone();
+            bad.decoders[slot][index] = value.into();
+            assert!(port(&bad).is_none());
+        }
         f.decoders.swap(0, 1);
         rows.swap(0, 1);
     }

@@ -148,13 +148,21 @@ const qt=k=>'[data-key="'+k+'"]';
       eq(await badgeCalls(),['prepareBadges','soundRead']);
     }
     console.log('Both enable modes, no automatic input selection, partial and unavailable panel refresh passed');
-    await start({state:'loaded',mode:'first-stream',sameRelease:false,wait:1},1280);
+    await start({state:'loaded',mode:'first-stream',sameRelease:false,wait:1,waitReason:'checking'},1280);
     await heading('Restore the TV');eq((await calls()).includes('check'),false);
     await click('uninstall');await title('Restore TV and uninstall?');await click('option1');
     await title('Waiting for driver release');
+    eq(await page.locator('.dialog').innerText().then(t=>t.includes('Checking that the audio path stays idle')),true);
     await title('Audio software removed');
     eq((await calls()).filter(c=>c==='uninstall').length,2);
     eq(await page.locator('.dialog').innerText().then(t=>t.includes('All four HDMI profiles were verified')),true);
+    await start({state:'loaded',mode:'power-on',wait:1,waitReason:'detaching'},1280);
+    await click('disable');await title('Restore HDMI setting?');
+    eq(await page.locator('.dialog').innerText().then(t=>t.includes('previous HDMI viewer')),true);
+    await click('option1');await title('Waiting for driver release');
+    eq(await page.locator('.dialog').innerText().then(t=>t.includes('previous HDMI session')),true);
+    await checkLayout();
+    await idle();
     for(const setup of [{fail:'uninstall',reason:'HDMI restoration pending'},{unverified:true}]) {
       await start({state:'disabled',...setup},1280);
       await click('nav-manage');await click('uninstall');await title('Restore TV and uninstall?');

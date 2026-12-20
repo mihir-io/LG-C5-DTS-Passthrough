@@ -276,3 +276,40 @@ These checks cover preparation while the manager is in front. They do not verify
 After the package update, Homebrew access and the saved mode were verified. A generic failure dialog cleared after refreshing status. In an offline reproduction a busy status read immediately after an access grant produced that same dialog even when the next read succeeded. The precise error from the TV was unavailable.
 
 The builder passed 217 native and 215 emulated ARM unit tests, plus seven example tests on each architecture. The packaged UI passed 338 assertions. The C5 ran 42 focused tests, reproduced 2,249 decisions across 19 recordings and matched 34 simulated fault rejections.
+
+## Version 0.1.15 background HDMI release
+
+On firmware 33.31.69 the HDMI receiver, the audio decoder and the eARC transmitter can disagree during an app switch. A source can continue supplying DTS-HD after webOS stops consuming the stream. The last requested codec can also outlive the movie.
+
+A temporary diagnostic build recorded the decisions in RAM. Read-only observations captured the foreground app, input clocks, both decoder slots, output format, underflow count, HDMI events, driver counters, owner lifetime, saved setting and EDID fingerprints. Two sequences reproduced the old wait. In both, LG left one slot open with `Start=0`, `Mute=0`, `UserCodec=DTS_HD`, both current and source codecs unknown and no source rate or bitrate. The other slot was closed.
+
+* Switching directly from a playing movie left a 192 kHz HDMI stream. In one capture the empty Pass Through output kept counting underflows. Even after stopping playback, the source alternated between `NO_AUDIO` and `DEFAULT` with the previous clock.
+* Stopping the movie first left a zero-channel PCM output with a stable counter. The stale codec request survived the switch to the manager.
+
+The previous release rules required different evidence of quiescence, including a muted slot for this topology. Advising the user to stop the movie could leave the request pending indefinitely.
+
+### What changes during Disable
+
+1. The [owner loop](src/device/launcher.rs) first tries normal release. Only an explicit disable or removal request can ask webOS to close a cached viewer. Ordinary runtime, standby and a stop without disable cannot take this branch.
+2. The [viewer check](src/device/driver/late/local/startup/viewer.rs) requires the manager in front, the TV awake, the same owner, a zero-channel eARC path, inactive optical output and two stopped decoder slots. One slot must be closed. The other must still identify a specific HDMI socket. The code cross-checks the full decoder rows and validates the same unique viewer process and unchanged driver counters before requesting closure by app ID. It never selects an input or sends a playback command to the source.
+3. A successful close only permits the owner to keep waiting. On a later poll the [release checks](src/device/driver/late/local/startup.rs) must independently prove a stable quiet path. The fully disconnected case requires all HDMI clocks cleared, two closed slots with cleared requests, an empty PCM return and a stable underflow counter. The existing 2.1-second observation and final recheck still apply. There is no forced unload.
+4. The manager polls for completion, restores the saved model value and verifies all four HDMI profiles. The screen distinguishes a pending decoder release from restoration after the driver is already off. The normal package omits the temporary decision recorder and keeps verbose logging opt-in.
+
+### On-device results
+
+The TV installed the standard IPK from Homebrew Channel. All 24 installed files matched the package. A paired remote selected the permission, installation, startup, enable and restore controls in the real UI. A separate read-only observer sampled the TV about every 215 ms. Each row below required a confirmed 192 kHz DTS-HD input, accepted driver events, a running decoder and eARC Pass Through before the app switch.
+
+| Mode selected on the running TV | HDMI 1 playback when opening the app | Control | Both slots closed | Driver gone | Restore complete |
+| --- | --- | --- | ---: | ---: | ---: |
+| At power on | Playing DTS-HD MA | Overview | 1.3 s | 5.0 s | 11.0 s |
+| At power on | Stopped at movie details | Overview | 0.9 s | 4.7 s | 10.8 s |
+| First DTS stream | Playing DTS-HD MA | Overview | 0.6 s | 4.3 s | 11.0 s |
+| First DTS stream | Stopped at movie details | Manage | 0.9 s | 4.5 s | 11.6 s |
+
+Times start at the first observation of the saved disable request. Completion means the driver was absent, the model was back at `TrueHD`, all four input fingerprints matched their baselines and only the installed payload and receipt remained. The UI may take another poll to update. The manager stayed in front. No input round trip was needed. In the two playing cases the source remained in playback through restoration. During all four normal-build disable requests the stopped decoder retained the DTS-HD request and the output already showed zero-channel PCM. The earlier empty Pass Through variant was covered by a regression fixture. Its full transition after closing the viewer remains unverified on hardware.
+
+One additional First DTS stream attempt saw the HDMI signal and consumed the startup permission without establishing a resident driver. The app showed **Recovery required**. **Restore setting** restored all four inputs, and the repeat is the final row above. The available observations do not identify the failed startup check. This attempt is excluded from release timing. No cold boot, standby or other firmware was tested in this series.
+
+An isolated replay paired the 127 rejected manager decisions with the nearest full decoder observations from the same driver instance (maximum separation 193 ms). The new selection check identified the expected HDMI 1 viewer in all 85 empty Pass Through samples and all 42 empty PCM samples. It refused all 381 variants with a running decoder, HDMI in front or a different owner. These checks exercise viewer selection only. They cannot establish whether webOS will close a viewer or whether the subsequent hardware release checks will pass.
+
+Build checks passed on the builder with 224 native and 222 emulated ARM unit tests, seven example tests per target, Clippy with warnings denied and 375 assertions against the UI extracted from the standard IPK.

@@ -6,6 +6,7 @@ use crate::device::launcher::{Backend, Policy};
 use std::cell::Cell;
 mod opening;
 mod shutdown;
+mod viewer;
 use opening::Opening;
 
 pub(in crate::device) struct Tv {
@@ -140,10 +141,9 @@ fn retained_events(port: usize) -> Result<(u64, [u64; 4])> {
     idle_events(a, b, now().saturating_sub(at)).ok_or("unconfirmed HDMI idle")
 }
 
-// After the HDMI app loses focus LG can retain the last carrier clock.
-// Require the stopped, muted HDMI decoder and an otherwise closed graph.
-// A candidate port alone never proves release or qualifies insertion.
-fn stopped_port(f: &Frame, front: &str, release: bool, id: u64) -> Option<usize> {
+// A retained encoded label still needs a stationary audio counter.
+// PCM goes through the full decoder and transport checks below.
+fn retained_encoded_port(f: &Frame, front: &str, release: bool, id: u64) -> Option<usize> {
     if front != "manager"
         || !release
         || id == 0
@@ -151,7 +151,7 @@ fn stopped_port(f: &Frame, front: &str, release: bool, id: u64) -> Option<usize>
         || !f.clocked()
         || !matches!(
             (f.hdmi[2].as_str(), f.hdmi[3].as_str()),
-            ("PCM", "48000" | "192000") | ("DTS", "48000") | ("DTS_HD", "192000")
+            ("DTS", "48000") | ("DTS_HD", "192000")
         )
         || !f.output(true)
         || f.outputs.1[4..] != ["PCM", "1", "0", "0"]
@@ -171,8 +171,8 @@ fn stopped_port(f: &Frame, front: &str, release: bool, id: u64) -> Option<usize>
     (1..=4).find(|&p| driver_index(p).is_ok_and(|i| f.decoders[slot][0] == format!("HDMI_PORT{i}")))
 }
 
-// With a live PCM source behind the manager, LG can leave two open
-// HDMI slots parked, both stopped and muted. The label on the empty
+// Behind the manager LG can leave a muted stereo slot parked and
+// either close the peer or park it on another input. The label on the empty
 // return output remains Pass-Through even though its codec type is PCM.
 // This is a release-only case. A stream clock alone is never sufficient.
 fn parked_pcm_port(f: &Frame, front: &str, release: bool, id: u64) -> Option<usize> {
@@ -199,8 +199,28 @@ fn parked_pcm_port(f: &Frame, front: &str, release: bool, id: u64) -> Option<usi
         (1..=4).find(|&p| driver_index(p).is_ok_and(|i| name == format!("HDMI_PORT{i}")))
     };
     let source = socket(&f.decoders[slot][0])?;
-    (other[1..] == ["0", "1", "UNKNOWN", "0", "1"] && socket(&other[0])? != source)
+    (other == &CLOSED_SLOT
+        || (other[1..] == ["0", "1", "UNKNOWN", "0", "1"] && socket(&other[0])? != source))
         .then_some(source)
+}
+
+fn parked_live(frame: Frame, feed: Link) -> Result<Quiet> {
+    if frame.decoders.iter().any(|d| d == &CLOSED_SLOT) {
+        let a = text("/proc/lgtv-driver/audio/adec.p0")?;
+        let b = text("/proc/lgtv-driver/audio/adec.p1")?;
+        let requests = checked_requests(&frame, [&a, &b])?;
+        check(
+            frame.decoders.iter().zip(requests).all(|(d, r)| {
+                if d == &CLOSED_SLOT {
+                    r == "UNKNOWN"
+                } else {
+                    r == "PCM"
+                }
+            }),
+            "changed PCM request",
+        )?;
+    }
+    parked_sample(frame, feed)
 }
 
 fn parked_sample(mut frame: Frame, feed: Link) -> Result<Quiet> {
@@ -222,26 +242,59 @@ fn parked_sample(mut frame: Frame, feed: Link) -> Result<Quiet> {
     })
 }
 
+const CLOSED_SLOT: [&str; 6] = ["UNKNOWN", "0", "0", "UNKNOWN", "0", "0"];
+
+fn empty_return(f: &Frame, front: &str, release: bool, id: u64) -> bool {
+    release
+        && front == "manager"
+        && id != 0
+        && f.owner == id
+        && f.decoders.len() == 2
+        && f.output(true)
+        && f.outputs.1[4..] == ["PCM", "1", "0", "0"]
+        && f.outputs.2[3..] == ["PCM", "1", "0"]
+        && f.outputs.3[1..] == ["1", "0"]
+}
+
+// LG can detach the HDMI viewer completely. Only a disconnected,
+// clockless input with two independently confirmed closed slots qualifies.
+// A missing or unrecognized format on a connected input never qualifies.
+fn disconnected(f: &Frame, front: &str, release: bool, id: u64) -> bool {
+    empty_return(f, front, release, id)
+        && f.hdmi == ["0", "0", "UNKNOWN", "0", "0", "0"]
+        && f.decoders.iter().all(|d| d == &CLOSED_SLOT)
+}
+
 // A running source can keep its HDMI InfoFrames and old clock after
 // webOS detaches the audio path. Only the foreground manager can retire
 // the existing owner in this state. Either decoder starting vetoes it.
 fn drained_slot(f: &Frame, front: &str, release: bool, id: u64) -> Option<(usize, usize)> {
-    if !release
-        || front != "manager"
-        || id == 0
-        || f.owner != id
-        || f.decoders.len() != 2
-        || !f.output(true)
+    if !empty_return(f, front, release, id)
         || f.hdmi[0] != "1"
         || !f.hdmi[4..]
             .iter()
             .all(|n| n.parse::<u64>().is_ok_and(|n| n > 0))
-        || !f.hdmi[3].parse::<u64>().is_ok_and(|n| n > 0)
-        || f.outputs.1[4..] != ["PCM", "1", "0", "0"]
-        || f.outputs.2[3..] != ["PCM", "1", "0"]
-        || f.outputs.3[1..] != ["1", "0"]
+        || !f.hdmi[3].parse::<u32>().is_ok_and(|n| n > 0)
     {
         return None;
+    }
+    // There is no port ambiguity when the other decoder is closed.
+    // The HDMI carrier continues while the TV app is in front. Its
+    // rate must stay stable, but it is not the decoder's source rate.
+    // Require both complete slot reports in drained_frame and continuity
+    // of the identified link before allowing this owner to retire.
+    if let Some(closed) = f.decoders.iter().position(|d| d == &CLOSED_SLOT) {
+        let slot = 1 - closed;
+        let row = &f.decoders[slot];
+        let stopped = row[1..] == ["0", "1", "UNKNOWN", "2", "1"]
+            || row[1..] == ["0", "1", "UNKNOWN", "0", "1"]
+            || row[1..] == ["0", "1", "PCM", "2", "1"];
+        if !stopped || f.hdmi[1..3] != ["1", "PCM"] {
+            return None;
+        }
+        let port =
+            (1..=4).find(|&p| driver_index(p).is_ok_and(|i| row[0] == format!("HDMI_PORT{i}")))?;
+        return Some((slot, port));
     }
     // A previous input can leave a stopped 48 kHz PCM slot behind.
     // Match its clock to the selected input before assigning either role.
@@ -281,9 +334,9 @@ fn drained_slot(f: &Frame, front: &str, release: bool, id: u64) -> Option<(usize
 
 // Check live decoder telemetry in addition to Frame's basic slot sample.
 // A requested format alone does not establish what the decoder is doing.
-fn drained_frame(mut f: Frame, slot: usize, rows: [&str; 2]) -> Result<Frame> {
+fn checked_requests(f: &Frame, rows: [&str; 2]) -> Result<[String; 2]> {
     use crate::device::audio::fields;
-    let mut requested = String::new();
+    let mut requests = [String::new(), String::new()];
     for (i, row) in rows.into_iter().enumerate() {
         let v = fields(
             row,
@@ -313,14 +366,21 @@ fn drained_frame(mut f: Frame, slot: usize, rows: [&str; 2]) -> Result<Frame> {
             v[..6] == f.decoders[i] && v[6..10] == source && v[10] == v[4],
             "decoder not drained",
         )?;
-        if i == slot {
-            requested = v[11].clone();
-        } else {
+        requests[i] = v[11].clone();
+    }
+    Ok(requests)
+}
+
+fn drained_frame(mut f: Frame, slot: usize, rows: [&str; 2]) -> Result<Frame> {
+    let requests = checked_requests(&f, rows)?;
+    let requested = requests[slot].clone();
+    for (i, v) in f.decoders.iter().enumerate() {
+        if i != slot {
             // A retained PCM source must match the exact stopped stereo
             // telemetry above, including its 48 kHz clock. A slot with
             // unknown source format must have no source clock at all.
             let expected = if v[4] == "2" { "PCM" } else { "UNKNOWN" };
-            check(v[11] == expected, "secondary decoder requested")?;
+            check(requests[i] == expected, "secondary decoder requested")?;
         }
     }
     check(
@@ -390,10 +450,52 @@ fn release_sample(id: u64) -> Result<Quiet> {
     check(id != 0, "missing owner for release")?;
     quiet_sample(id, true)
 }
+// Read-only hint for the UI. Only the owning worker can prove a stable
+// quiet window and release the driver. These samples never authorize it.
+pub(in crate::device) fn release_progress() -> &'static str {
+    let id = match owner() {
+        Ok(0) => return "restoring",
+        Ok(id) => id,
+        Err(_) => return "unconfirmed",
+    };
+    if active().is_err() {
+        return "power";
+    }
+    match release_sample(id) {
+        Ok(_) => "checking",
+        Err(_) if viewer::is_pending(id) => "detaching",
+        Err("active decoder") => "decoder",
+        _ => "unconfirmed",
+    }
+}
+
 fn quiet_sample(id: u64, release: bool) -> Result<Quiet> {
     let front = foreground()?;
     let (port, hdmi) = quiet_port(&front, release, id)?;
     let mut f = Frame::read(port)?;
+    if disconnected(&f, &front, release, id) {
+        let a = text("/proc/lgtv-driver/audio/adec.p0")?;
+        let b = text("/proc/lgtv-driver/audio/adec.p1")?;
+        check(
+            checked_requests(&f, [&a, &b])? == ["UNKNOWN", "UNKNOWN"]
+                && foreground()? == front
+                && owner()? == id
+                && number("/sys/module/aud/parameters/aud_dsp_reset_count")? == 0,
+            "disconnected decoder changed",
+        )?;
+        f.begin = 0;
+        f.end = 0;
+        f.outputs.0 = 0;
+        return Ok(Quiet {
+            front,
+            state: Idle::Silent,
+            underflow: f.underflow()?,
+            offer: f.edid.clone(),
+            first: f.input1.clone(),
+            stopped: Some(Box::new(f)),
+            feed: None,
+        });
+    }
     if let Some((slot, source)) = drained_slot(&f, &front, release, id) {
         f.edid = edid(source)?;
         let start = now();
@@ -424,7 +526,7 @@ fn quiet_sample(id: u64, release: bool) -> Result<Quiet> {
         f.edid = edid(source)?;
         let start = now();
         let link = Link::read(source)?;
-        let before = parked_sample(f, link)?;
+        let before = parked_live(f, link)?;
         sleep(95);
         let next = Link::read(source)?;
         check(
@@ -436,7 +538,7 @@ fn quiet_sample(id: u64, release: bool) -> Result<Quiet> {
             parked_pcm_port(&frame, &front, release, id) == Some(source),
             "PCM graph changed",
         )?;
-        let after = parked_sample(frame, next)?;
+        let after = parked_live(frame, next)?;
         check(
             before.continues(&after)
                 && foreground()? == front
@@ -446,12 +548,8 @@ fn quiet_sample(id: u64, release: bool) -> Result<Quiet> {
         )?;
         return Ok(after);
     }
-    if let Some(source) = stopped_port(&f, &front, release, id) {
-        let audio_events = if f.hdmi[2] == "PCM" {
-            None
-        } else {
-            Some(retained_events(source)?)
-        };
+    if let Some(source) = retained_encoded_port(&f, &front, release, id) {
+        let (audio, generation) = retained_events(source)?;
         // Include the bound input's EDID, decoder slots, output formats,
         // clocks and underflows in the existing stable-window comparison.
         f.edid = edid(source)?;
@@ -469,10 +567,16 @@ fn quiet_sample(id: u64, release: bool) -> Result<Quiet> {
             offer: f.edid.clone(),
             first: f.input1.clone(),
             stopped: Some(Box::new(f)),
-            feed: audio_events.map(|(a, generation)| Feed::Idle(a, generation)),
+            feed: Some(Feed::Idle(audio, generation)),
         });
     }
-    let state = idle_state(&f, port).ok_or("active decoder")?;
+    let state = idle_state(&f, port).ok_or_else(|| {
+        if f.decoders.iter().any(|d| d[1] == "1") {
+            "active decoder"
+        } else {
+            "unconfirmed stopped graph"
+        }
+    })?;
     check(
         f.owner == id
             && foreground()? == front
@@ -842,6 +946,9 @@ impl Backend for Tv {
     }
     fn standby_ready(&self, id: u64) -> bool {
         cfg!(feature = "event-startup") && self.shutdown.observe(id)
+    }
+    fn request_idle(&self, id: u64) -> bool {
+        viewer::request_close(id).is_ok()
     }
     fn can_release(&self, id: u64) -> bool {
         active().is_ok() && release_sample(id).is_ok()

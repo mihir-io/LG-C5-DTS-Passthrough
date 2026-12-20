@@ -1,6 +1,6 @@
 # DTS Passthrough for webOS
 
-Version 0.1.12 is an experimental control app for **LG OLED77C5PUA, webOS 25, firmware 33.31.69**. Read the [0.1.8 prerelease requirements and removal steps](https://github.com/mihir-io/LG-C5-DTS-Passthrough/releases/tag/v0.1.8) before installing. This package requires a verified eARC path for automatic startup. It supports DTS core and DTS-HD Master Audio from external HDMI sources. Earlier lab tests passed DTS core over ARC and Optical. This build includes [HDMI badge support](../badges/README.md) for DTS and DTS-HD. See the [controller checks and recovery contract](../supervisor/MANAGEMENT.md).
+Version 0.1.15 is an experimental control app for **LG OLED77C5PUA, webOS 25, firmware 33.31.69**. Read the [0.1.8 prerelease requirements and removal steps](https://github.com/mihir-io/LG-C5-DTS-Passthrough/releases/tag/v0.1.8) before installing. This package requires a verified eARC path for automatic startup. It supports DTS core and DTS-HD Master Audio from external HDMI sources. Earlier lab tests passed DTS core over ARC and Optical. This build includes [HDMI badge support](../badges/README.md) for DTS and DTS-HD. See the [controller checks and recovery contract](../supervisor/MANAGEMENT.md).
 
 ## Moving from 0.1.7
 
@@ -24,7 +24,7 @@ Installing the IPK puts the web app, its native service and two inactive payload
 
 Use the directional pad and OK, or point and click. Back dismisses a dialog before leaving its page. If release is pending, stop playback and let the app retry. On an error, keep the receipt and review the status. If the app was already deleted, reinstall a matching package and use **Manage** to restore the TV. The app queries the installation record before considering new setup. There is no verified automatic teardown callback from the package manager.
 
-If **Waiting for driver release** appears after you stop playback, keep the app open while the supervisor checks the decoders. The app can recognize a stopped decoder even while a source continues sending PCM. If HDMI verification fails, check the source and eARC connections, then retry from Manage. The app keeps the receipt until it can verify cleanup. See [manager release checks](../supervisor/MANAGEMENT.md#version-0110-manager-release) for details.
+If **Waiting for driver release** appears, keep the app open. webOS sometimes leaves a stopped HDMI decoder assigned to the previous input after you return to the manager. During a restore the app can ask webOS to close that background viewer. You can stay in the app. Once the driver is off, **Restoring HDMI settings** shows that the TV is checking the saved model value and all four HDMI profiles. If the TV reports an active decoder, stop playback. If verification fails, keep the receipt and retry from Manage. See [background HDMI release](../supervisor/MANAGEMENT.md#version-0115-background-hdmi-release) for details.
 
 ## How requests reach the controller
 
@@ -32,7 +32,7 @@ The web app sends a fixed operation with an empty object via webOS Luna Service 
 
 When you enable DTS or restore the TV, the app can [refresh the HDMI audio profiles](../supervisor/src/device/standalone/refresh.rs) for connected bitstream inputs whose advertised formats are stale. The source may briefly reconnect. This leaves the return port, eARC setting and HDMI services alone. If the TV moves to TV Speaker after a manual settings change, review **Sound Out** and select the intended receiver/soundbar connection.
 
-A stopped HDMI source can leave the last clock running. In the management app the [release check](../supervisor/src/device/driver/late/local/startup.rs) accepts that condition only when both decoders are stopped, the bound slot is muted, the other slot is closed, and the output and counters stay idle. If the HDMI input still reports DTS, the controller also requires advancing video and no new audio InfoFrames on that port. Keep the app open through this step. Leave the installation and receipt in place until restoration is verified.
+A source can keep its HDMI clock active after playback stops. The [release check](../supervisor/src/device/driver/late/local/startup.rs) evaluates the decoder slots, source state, output and counters together. A stale DTS-HD request on a stopped decoder can identify the previous HDMI viewer. Closing that viewer in the background still requires an independent check that the audio path is idle before the driver can unload.
 
 ## Diagnostics and privacy
 
@@ -95,4 +95,5 @@ The package build checks the input pair, exercises service dispatch, builds the 
 - **Version 0.1.10.** See [C5 test results and limits](../supervisor/MANAGEMENT.md#version-0110-manager-release). The panel now confirms that it read the supplied data during a refresh.
 - **Version 0.1.11.** Both startup modes prepared all four HDMI panels in the background with the manager in front. See [measurements and limits](../supervisor/MANAGEMENT.md#version-0111-background-hdmi-panels).
 - **Version 0.1.12, offline.** The packaged UI passed 368 assertions. During a simulated busy status read after an access grant the app recovered with a second read. Two failed reads produced a status warning. A rejected operation still showed a failure. Both startup modes ran badge preparation once after a transient verification failure. The native service, Rust supervisor and kernel module match 0.1.11 byte for byte.
+- **Version 0.1.15.** Four live DTS-HD MA sessions ended through the manager in both startup modes, including cases where the source kept playing. An additional First DTS stream startup needed recovery before the successful retry. See [timing, checks and limitations](../supervisor/MANAGEMENT.md#version-0115-background-hdmi-release).
 - **Still to test on this release** — cold boot and extended standby with the packaged badge reader.

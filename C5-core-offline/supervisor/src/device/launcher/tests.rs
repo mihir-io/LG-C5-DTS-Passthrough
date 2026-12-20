@@ -115,6 +115,10 @@ impl Backend for Fake<'_> {
         assert_eq!(id, 70);
         self.standby
     }
+    fn request_idle(&self, id: u64) -> bool {
+        assert_eq!(id, 70);
+        self.step("detach").is_ok()
+    }
     fn can_release(&self, id: u64) -> bool {
         assert_eq!(id, 70);
         let remaining = self.busy.get();
@@ -379,6 +383,42 @@ fn stale_or_malformed_requests_do_not_spend_permit() {
     ] {
         assert!(Config::parse(m, k).is_err());
     }
+}
+#[test]
+fn explicit_disable_can_request_one_detach_but_must_keep_waiting_for_release() {
+    let s = Scratch::new();
+    s.arm(config());
+    let backend = Fake::new(&s, "DTS_HD");
+    backend.busy.set(3);
+    let mut wire = Events::new(
+        &s,
+        &[
+            "probe DTS_HD",
+            "confirmed",
+            "disable",
+            "tick",
+            "tick",
+            "tick",
+        ],
+    );
+    owner_loop(s.lock(), &backend, &mut wire).unwrap();
+    assert_eq!(
+        &wire.output[3..],
+        ["draining", "draining", "draining", "stopped"]
+    );
+    let calls = backend.calls.borrow();
+    assert_eq!(calls.iter().filter(|v| **v == "detach").count(), 1);
+    assert!(calls.ends_with(&["healthy", "quiet", "remove", "released"]));
+}
+#[test]
+fn ordinary_stop_never_requests_a_viewer_close() {
+    let s = Scratch::new();
+    s.arm(config());
+    let backend = Fake::new(&s, "DTS_HD");
+    backend.busy.set(1);
+    let mut wire = Events::new(&s, &["probe DTS_HD", "confirmed", "stop", "tick"]);
+    owner_loop(s.lock(), &backend, &mut wire).unwrap();
+    assert!(!backend.calls.borrow().contains(&"detach"));
 }
 #[test]
 fn disable_during_playback_defers_unload_and_cancels_renewal() {

@@ -4,7 +4,7 @@
   const app=$('app'), modal=$('modal'), live=$('live');
   const labels={overview:'Overview',startup:'Startup',diagnostics:'Diagnostics',manage:'Manage',about:'About'};
   const modes={powerOn:'At power on',firstStream:'First DTS stream'};
-  const version='0.1.12';
+  const version='0.1.15';
   const formats='Pass DTS core over eARC, ARC or Optical.\nDTS-HD Master Audio requires eARC.';
   const escape=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const safeMode=mode=>mode==='first-stream'?'firstStream':'powerOn';
@@ -292,8 +292,16 @@
           if(result.complete===false && result.retryAfterQuiet===true) {
             again=true;
             const pause=()=>{clearTimeout(quietTimer);dismiss();refresh(true);};
-            dialog('Waiting for driver release',
-              txt('If playback is running, stop it. The app will keep checking until the TV can safely release the audio driver.')+
+            const hints={
+              detaching:'Waiting for webOS to release the previous HDMI session. Leave this app open.',
+              checking:'Playback has stopped. Checking that the audio path stays idle.',
+              restoring:'The driver is off. Verifying the original HDMI settings on all four inputs.',
+              decoder:'The TV still reports an active audio decoder. Stop playback and leave this app open.',
+              power:'Waiting for the TV to be fully awake. Leave this app open.',
+              unconfirmed:'The TV has not confirmed an idle audio path. If playback has stopped and this continues, create a support report in Diagnostics.'
+            };
+            dialog(result.waitReason==='restoring'?'Restoring HDMI settings':'Waiting for driver release',
+              txt(hints[result.waitReason]||'If playback is running, stop it. The app will keep checking until the TV can safely release the audio driver.')+
               txt('New starts are blocked. If you leave now, return to Manage to finish the request.'),
               [['Check later',pause]],{back:pause});
             quietTimer=setTimeout(()=>{if(!document.hidden) change(method,nextMode);else pause();},3500);
@@ -475,7 +483,7 @@
           const before=data.installation.activation.before;
           const what=remove?'Remove the startup entry, supervisor, driver and receipt. You can then remove this app in Homebrew Channel.':'Keep the software and receipt so you can enable DTS later.';
           confirm(remove?'Restore TV and uninstall?':'Restore HDMI setting?',
-            'Stop DTS, restore '+before+' and verify all four HDMI inputs. Sources may briefly reconnect. Other TV settings stay the same.\n\n'+what,
+            'Stop DTS, restore '+before+' and verify all four HDMI inputs. The TV may close the previous HDMI viewer in the background. Sources may briefly reconnect.\n\n'+what,
             remove?'Restore and uninstall':'Restore',()=>change(id),remove);
         });
         break;

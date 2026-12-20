@@ -4,7 +4,7 @@ set -eu
 : "${PAIR:?Set PAIR to the verified supervisor and driver directory}"
 export LC_ALL=C
 mkdir -p build/service
-app=6887224837637914b40d62e5475523b930cf174b1ebc1f54f7ba4251cb88924b
+app=013c12aad51bac8f600dde5d48284e65e1f8caa4777db61f01ad28fc6734ee86
 mod=3781a20533591f38c6e2565b89db7c4bd36d368e19b2c532d1afe850b2b7c438
 (cd "$PAIR" && printf '%s  c5-supervisor\n%s  earc_route-5.4.ko\n' "$app" "$mod" | sha256sum --check)
 printf '#define APP_SHA "%s"\n#define DRIVER_SHA "%s"\n' "$app" "$mod" > build/pair.h

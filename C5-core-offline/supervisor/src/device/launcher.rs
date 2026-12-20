@@ -190,6 +190,9 @@ pub(super) trait Backend {
     fn healthy(&self, id: u64) -> Result<()>;
     fn standby_ready(&self, id: u64) -> bool;
     fn can_release(&self, id: u64) -> bool;
+    // A close request is never proof of release. The next tick must
+    // independently read the driver and observe a quiet audio path.
+    fn request_idle(&self, id: u64) -> bool;
     fn released(&self) -> Result<()>;
 }
 
@@ -256,6 +259,7 @@ fn owner_loop<B: Backend>(locked: Locked, b: &B, pipe: &mut impl Wire) -> Result
         b.verify(&candidate)?;
         authorized()?;
         let mut parked = false;
+        let mut viewer_closed = false;
         b.run(&candidate, &evidence, |id| {
             check(id != 0, "missing owner")?;
             b.healthy(id)?;
@@ -274,6 +278,9 @@ fn owner_loop<B: Backend>(locked: Locked, b: &B, pipe: &mut impl Wire) -> Result
                     // still has to pass the driver's full retirement check.
                     if b.can_release(id) {
                         break;
+                    }
+                    if request == Request::Disable && !viewer_closed {
+                        viewer_closed = b.request_idle(id);
                     }
                     pipe.send("draining")?;
                     continue;
