@@ -8,6 +8,11 @@ pub(super) mod badge;
 mod files;
 mod model;
 mod sound;
+// Only called under the install and activation locks during a foreground
+// restore. Reuse the checklist's single-key writer and readback checks.
+pub(in crate::device) fn reconnect_return(guard: impl FnOnce() -> Result<()>) -> Result<()> {
+    sound::reconnect(guard)
+}
 mod support;
 pub(super) fn restore_installed() -> std::io::Result<()> {
     let l = Layout::system();
@@ -16,7 +21,7 @@ pub(super) fn restore_installed() -> std::io::Result<()> {
         check(self_bytes()? == image, "controller changed")?;
         l.original(&image)
     };
-    model::restore(&read().map_err(std::io::Error::other)?)
+    model::restore(&read().map_err(std::io::Error::other)?, None)
 }
 use files::Layout;
 
@@ -172,7 +177,7 @@ fn enable(l: &Layout, mode: &str) -> Result<Value> {
         "disable and finish restoration first",
     )?;
     support::target()?;
-    if let Err(e) = prepare(c, || standalone::refresh_installed(true)) {
+    if let Err(e) = prepare(c, standalone::enable_installed) {
         // A failed setup may have saved the model key. Reconcile owned
         // pending state now, retaining the evidence if verification fails.
         if matches!(disk(d.status())?, Some(("pending", _))) {
@@ -192,6 +197,7 @@ fn enable(l: &Layout, mode: &str) -> Result<Value> {
 fn restoration(r: std::io::Result<()>) -> Result<()> {
     r.map_err(|e| match e.to_string().as_str() {
         "HDMI restoration pending" => "HDMI restoration pending",
+        "eARC restoration pending" => "eARC restoration pending",
         "model restoration not confirmed" => "model restoration not confirmed",
         _ => "launcher lock or state check failed",
     })
@@ -202,7 +208,7 @@ fn restoration(r: std::io::Result<()>) -> Result<()> {
 fn retire_owned(
     d: Store,
     idle: impl FnOnce() -> Result<()>,
-    revert: impl FnOnce() -> std::io::Result<()>,
+    revert: impl FnOnce(&Locked) -> std::io::Result<()>,
     finish: impl FnOnce() -> Result<()>,
     remove: bool,
 ) -> Result<Value> {
@@ -219,19 +225,12 @@ fn retire_owned(
         Err(_) => return Err("state lock"),
     };
     idle()?;
-    let mut original_check = Some(revert);
+    // Only this explicit operation can authorize a return-port refresh.
+    // Verify even if the background worker has already cleared activation.
+    // A failed verification must keep the disable veto and the receipt.
+    restoration(revert(&lock))?;
     if disk(lock.request())? == Request::Disable {
-        restoration(lock.retire(|| {
-            let restore = original_check
-                .take()
-                .ok_or_else(|| std::io::Error::other("missing restoration"))?;
-            restore()
-        }))?;
-    }
-    // The owner may already have cleared activation while the UI was
-    // waiting. Disable, uninstall and a retry must all recheck the TV.
-    if let Some(check_original) = original_check {
-        restoration(check_original())?;
+        restoration(lock.retire(|| Ok(())))?;
     }
     check(
         disk(lock.request())? == Request::Run && disk(lock.ready())?.is_none(),
@@ -336,7 +335,7 @@ fn manage(args: &[String]) -> Result<Value> {
         "disable" | "uninstall" => retire_owned(
             d,
             || check(absent()? && owner()? == 0, "driver still present"),
-            || model::restore(&original),
+            |lock| model::restore(&original, Some(lock)),
             || {
                 trace::command("clear")?;
                 l.remove(&installed)

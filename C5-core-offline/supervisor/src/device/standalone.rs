@@ -16,7 +16,7 @@ pub(super) use native::{listen, prepare, rehearsal};
 pub(super) use native::{recovery_route, startup_ready};
 pub(super) use policy::replay;
 use receiver::Receiver;
-pub(super) use refresh::{refresh_installed, verify_restored};
+pub(super) use refresh::{enable_installed, restore_installed, verify_restored};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]

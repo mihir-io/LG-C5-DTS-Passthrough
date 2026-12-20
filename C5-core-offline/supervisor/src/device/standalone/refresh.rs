@@ -1,7 +1,8 @@
-//! Only explicit application transitions call this code, with the activation
-//! lock held and the module absent. Never pulse the return channel, switch
-//! outputs, edit a persistent EDID table or restart an HDMI service.
+//! Only foreground app transitions can publish profiles. Enable never
+//! pulses the return port. Restore handles it last, under a recovery record.
 use super::*;
+use crate::device::launcher::Locked;
+mod return_audio;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Action {
@@ -25,7 +26,7 @@ fn plan(inputs: &Inputs<'_>, port: usize, data: &[u8], enable: bool) -> Result<O
     };
     if !qualified(inputs.route)
         || !(1..=4).contains(&port)
-        || port == sink
+        || (enable && port == sink)
         || inputs.links[port - 1] != 1
         || inputs.menu[format!("inputAudioFormatHDMI{port}")] != "bitstream"
     {
@@ -104,18 +105,16 @@ fn read_plan(enable: bool) -> Result<Plan> {
     let mut changes = Vec::new();
     if qualified(&route) {
         for port in 1..=4 {
-            if Some(port) == route.sink || links[port - 1] == 0 {
+            if (enable && Some(port) == route.sink) || links[port - 1] == 0 {
                 continue;
             }
-            let data = edid_bytes(&text(&format!(
-                "/proc/lg/hdmi20/port{}/edid",
-                driver_index(port)?
-            ))?)?;
+            let data = image(port)?;
             if let Some(a) = plan(&inputs, port, &data, enable)? {
                 changes.push(a);
             }
         }
     }
+    changes.sort_by_key(|a| a.port == a.sink);
     let generation = inputs.generation(&state, &services()?);
     context(enable)?;
     check(
@@ -134,6 +133,10 @@ fn publish(a: &Action, enable: bool) -> Result<()> {
         link_pair(a.port, a.sink)? == [1, 1] && edid(a.port)? == a.edit.before,
         "HDMI refresh preimage changed",
     )?;
+    send_profile(a, enable)
+}
+
+fn send_profile(a: &Action, enable: bool) -> Result<()> {
     let values = json!({"earc_audio":a.edit.target,"hpd_reset":true}).to_string();
     let result = luna(
         "publish",
@@ -160,6 +163,23 @@ fn publish(a: &Action, enable: bool) -> Result<()> {
 // even when the HDMI services report an empty change list.
 type Targets = [Option<String>; 4];
 
+fn image(port: usize) -> Result<Vec<u8>> {
+    edid_bytes(&text(&format!(
+        "/proc/lg/hdmi20/port{}/edid",
+        driver_index(port)?
+    ))?)
+}
+
+fn stock_digest(port: usize, data: &[u8], target: &Option<String>) -> Result<String> {
+    let digest = sha(data);
+    check(
+        edid::advertised(port, data)? == edid::Advertised::NoDts
+            && target.as_ref().is_none_or(|wanted| wanted == &digest),
+        "HDMI restoration pending",
+    )?;
+    Ok(digest)
+}
+
 fn verify_offers(
     expected: &Targets,
     mut read: impl FnMut(usize) -> Result<Vec<u8>>,
@@ -167,25 +187,13 @@ fn verify_offers(
     let mut hashes = [const { String::new() }; 4];
     for (index, target) in expected.iter().enumerate() {
         let port = index + 1;
-        let data = read(port)?;
-        let digest = sha(&data);
-        check(
-            edid::advertised(port, &data)? == edid::Advertised::NoDts
-                && target.as_ref().is_none_or(|wanted| wanted == &digest),
-            "HDMI restoration pending",
-        )?;
-        hashes[index] = digest;
+        hashes[index] = stock_digest(port, &read(port)?, target)?;
     }
     Ok(hashes)
 }
 
 fn confirm_originals(expected: &Targets) -> Result<()> {
-    let hashes = verify_offers(expected, |port| {
-        edid_bytes(&text(&format!(
-            "/proc/lg/hdmi20/port{}/edid",
-            driver_index(port)?
-        ))?)
-    })?;
+    let hashes = verify_offers(expected, image)?;
     check(
         model()? == "TrueHD" && owner()? == 0 && absent()? && ports()? == hashes,
         "HDMI restoration pending",
@@ -196,12 +204,23 @@ pub(in crate::device) fn verify_restored() -> Result<()> {
     confirm_originals(&[const { None }; 4])
 }
 
-pub(in crate::device) fn refresh_installed(enable: bool) -> Result<()> {
+pub(in crate::device) fn enable_installed() -> Result<()> {
+    refresh_installed(None)
+}
+
+pub(in crate::device) fn restore_installed(lock: &Locked) -> Result<()> {
+    refresh_installed(Some(lock))
+}
+
+fn refresh_installed(restore: Option<&Locked>) -> Result<()> {
+    let enable = restore.is_none();
     // Restoring configd is distinct from repairing an already published
     // offer. A background stop can verify a clean TV, never pulse a source.
     let mut completed: Targets = [const { None }; 4];
-    if !enable {
-        if confirm_originals(&completed).is_ok() {
+    if let Some(lock) = restore {
+        if let Some(bytes) = lock.return_check().map_err(|_| return_audio::PENDING)? {
+            return_audio::resume(&bytes, &mut completed)?;
+        } else if confirm_originals(&completed).is_ok() {
             return Ok(());
         }
         check(foreground()? == "manager", "HDMI restoration pending")?;
@@ -215,16 +234,22 @@ pub(in crate::device) fn refresh_installed(enable: bool) -> Result<()> {
             continue;
         }
         let Some(a) = p.changes.first() else {
-            return if enable {
-                Ok(())
-            } else {
-                confirm_originals(&completed)
-            };
+            let Some(lock) = restore else { return Ok(()) };
+            return return_audio::complete(lock, completed);
         };
         check(
             completed[a.port - 1].is_none(),
             "HDMI reverted after refresh",
         )?;
+        if a.port == a.sink {
+            let lock = restore.ok_or("return port during enable")?;
+            for (idx, target) in completed.iter().enumerate() {
+                if idx + 1 != a.port {
+                    stock_digest(idx + 1, &image(idx + 1)?, target)?;
+                }
+            }
+            return return_audio::restore(lock, a, completed);
+        }
         publish(a, enable)?;
         completed[a.port - 1] = Some(a.edit.after.clone());
         stable = Tracker::default();

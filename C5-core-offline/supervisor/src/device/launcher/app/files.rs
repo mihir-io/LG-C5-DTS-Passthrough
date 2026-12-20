@@ -135,7 +135,7 @@ impl Layout {
             ],
             "createdOnly":true,
             "runtime":{"owner":"c5-supervisor","module":"earc_route","temporaryDiagnostics":"/tmp/c5-dts-debug/trace"},
-            "activation":{"stateFiles":["pending","armed","spent","stop","disabled"],
+            "activation":{"stateFiles":["pending","armed","spent","stop","disabled","earc-restore"],
                 "setting":"tv.model.edidType","before":original,"enabled":profile::TRIAL,
                 "verifyOriginalOnUninstall":true,
                 "beforeSha256":FACTORY,"enabledSha256":profile::CHANGED}
@@ -150,10 +150,15 @@ impl Layout {
         let original = saved["activation"]["before"]
             .as_str()
             .ok_or("missing original model")?;
+        let expected = self.manifest(app, original);
+        // Exact pre-0.1.17 receipts still own their original installation.
+        let mut legacy = expected.clone();
+        legacy["activation"]["stateFiles"] =
+            json!(["pending", "armed", "spent", "stop", "disabled"]);
         check(
             m.mode() & 0o7777 == 0o600
                 && original == "TrueHD"
-                && raw == self.manifest(app, original).to_string().as_bytes(),
+                && (raw == expected.to_string().as_bytes() || raw == legacy.to_string().as_bytes()),
             "installation receipt missing or changed",
         )?;
         Ok(original.to_owned())
@@ -351,7 +356,7 @@ mod tests {
             assert_eq!(original, "TrueHD");
             assert_eq!(open(&kept).status().unwrap(), Some(("spent", config)));
             let busy =
-                retire_owned(open(&kept), || panic!(), || panic!(), || panic!(), true).unwrap();
+                retire_owned(open(&kept), || panic!(), |_| panic!(), || panic!(), true).unwrap();
             assert_eq!(busy["complete"], false);
             assert_eq!(lease.request().unwrap(), Request::Disable);
             lease.clean_exit().unwrap();
@@ -359,7 +364,7 @@ mod tests {
             assert!(retire_owned(
                 open(&kept),
                 || Ok(()),
-                || Err(std::io::Error::other("readback")),
+                |_| Err(std::io::Error::other("readback")),
                 || panic!(),
                 true
             )
@@ -373,7 +378,7 @@ mod tests {
             let done = retire_owned(
                 open(&kept),
                 || Ok(()),
-                || {
+                |_| {
                     super::super::model::restore_key(
                         &original,
                         || Ok((current.borrow().clone(), current.borrow().clone())),
@@ -400,6 +405,49 @@ mod tests {
         }
     }
     #[test]
+    fn return_verification_survives_exit_and_old_receipts_are_accepted() {
+        let (_d, l, p) = setup();
+        l.install(&p, "TrueHD").unwrap();
+        let mut legacy = l.manifest(&p.app, "TrueHD");
+        let list = legacy["activation"]["stateFiles"].as_array_mut().unwrap();
+        assert_eq!(list.pop(), Some(json!("earc-restore")));
+        fs::write(l.root.join(MANIFEST), legacy.to_string()).unwrap();
+        assert_eq!(l.original(&p.app).unwrap(), "TrueHD");
+        let open = || Store::open(&l.root, "fixture".into(), l.uid).unwrap();
+        // Simulate losing the foreground process after the EDID was written.
+        let route = b"pending route check";
+        open().lock().unwrap().begin_return(route).unwrap();
+        assert_eq!(open().request().unwrap(), Request::Disable);
+        let lock = open().lock().unwrap();
+        assert!(lock.ready().unwrap().is_none());
+        assert!(lock.retire(|| Ok(())).is_err());
+        assert!(lock.begin_return(b"other").is_err());
+        assert!(lock.finish_return(b"other").is_err());
+        drop(lock);
+        assert_eq!(
+            retire_owned(
+                open(),
+                || Ok(()),
+                |_| Err(std::io::Error::other("eARC restoration pending")),
+                || panic!(),
+                true
+            ),
+            Err("eARC restoration pending")
+        );
+        assert!(l.job.exists());
+        let done = retire_owned(
+            open(),
+            || Ok(()),
+            |l| l.finish_return(route),
+            || l.remove(&p.app),
+            true,
+        )
+        .unwrap();
+        assert_eq!(done["complete"], true);
+        assert!(!l.present().unwrap() && !l.residual().unwrap());
+    }
+
+    #[test]
     fn no_activation_does_not_bypass_unverified_hdmi_or_remove_the_receipt() {
         let (_d, l, p) = setup();
         l.install(&p, "TrueHD").unwrap();
@@ -408,7 +456,7 @@ mod tests {
             let result = retire_owned(
                 d,
                 || Ok(()),
-                || Err(std::io::Error::other("HDMI restoration pending")),
+                |_| Err(std::io::Error::other("HDMI restoration pending")),
                 || panic!("unverified cleanup"),
                 remove,
             );
@@ -416,7 +464,7 @@ mod tests {
             assert_eq!(l.original(&p.app).unwrap(), "TrueHD");
         }
         let d = Store::open(&l.root, "fixture".into(), l.uid).unwrap();
-        let ok = retire_owned(d, || Ok(()), || Ok(()), || l.remove(&p.app), true).unwrap();
+        let ok = retire_owned(d, || Ok(()), |_| Ok(()), || l.remove(&p.app), true).unwrap();
         assert_eq!(ok["hdmiProfilesVerified"], true);
         assert!(!l.present().unwrap());
     }
@@ -430,7 +478,7 @@ mod tests {
         let result = retire_owned(
             d,
             || Ok(()),
-            || {
+            |_| {
                 restored.set(true);
                 Ok(())
             },

@@ -12,7 +12,7 @@ const LIMIT: u64 = 16384;
 const PERIOD: u64 = 900_000_000;
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Event {
+pub(in crate::device) enum Event {
     RecordingStarted,
     Enabled,
     Listening,
@@ -20,6 +20,16 @@ pub(super) enum Event {
     AuditComplete,
     Loaded,
     Verified,
+    StandbyPower,
+    StandbyAudio,
+    StandbyRead,
+    StandbySampling,
+    StandbyClock,
+    StandbyChanged,
+    StandbyGap,
+    StandbyReady,
+    StandbyReleased,
+    StandbyAck,
     Standby,
     Awake,
     Retired,
@@ -171,7 +181,7 @@ fn run(action: Action) -> Result<Value> {
     )?;
     access(Path::new(DIR), 0, now(), action)
 }
-pub(super) fn record(event: Event) {
+pub(in crate::device) fn record(event: Event) {
     if !cfg!(test) && Path::new(DIR).exists() {
         let _ = run(Action::Add(event));
     }

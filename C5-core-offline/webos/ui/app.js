@@ -4,7 +4,7 @@
   const app=$('app'), modal=$('modal'), live=$('live');
   const labels={overview:'Overview',startup:'Startup',diagnostics:'Diagnostics',manage:'Manage',about:'About'};
   const modes={powerOn:'At power on',firstStream:'First DTS stream'};
-  const version='0.1.16';
+  const version='0.1.17';
   const formats='Pass DTS core over eARC, ARC or Optical.\nDTS-HD Master Audio requires eARC.';
   const escape=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const safeMode=mode=>mode==='first-stream'?'firstStream':'powerOn';
@@ -53,7 +53,7 @@
       case 'older': return [warning('Previous installation'),'Restore the TV',
         'A previous version is installed. Restore the original HDMI setting before installing this version.',['uninstall','Restore options','restore']];
       case 'recovery': return [warning('Recovery required'),'Restore the TV',
-        'The last startup did not finish. Restore the original HDMI setting before enabling DTS again.',['disable','Restore setting','restore']];
+        'The last session ended without a confirmed shutdown. Restore the HDMI setting before enabling DTS again.',['disable','Restore setting','restore']];
       case 'pending': return [warning('Restore incomplete'),'Restoration pending',
         'Keep playback stopped and this app open. Retry to release the driver and verify all four HDMI inputs.',['disable','Retry restore','refresh']];
       case 'ready': return [badge('Compatibility verified'),'Ready to install',
@@ -179,6 +179,7 @@
     'model or driver changed':'The HDMI setting, saved configuration or driver state differs from the expected starting point.',
     'installation receipt missing or changed':'The installation receipt could not be verified. Keep the current files for recovery.',
     'model restoration not confirmed':'The original HDMI setting could not be verified. Keep the receipt and retry restoration.',
+    'eARC restoration pending':'The TV could not confirm eARC. Keep the receiver/soundbar on and connected. Leave this app open and retry the restore.',
     'HDMI restoration pending':'The TV could not confirm all four HDMI profiles. Keep this app installed. Check the HDMI and eARC connections, then retry with playback stopped.',
     'driver still present':'The driver is still in use. Stop playback and retry.',
     'Busy':'The TV is still finishing an operation. Wait a moment and refresh status.',
@@ -280,7 +281,7 @@
     starting:['startup','Sending the stop request','The TV will stop DTS and restore your saved HDMI setting.'],
     detaching:['port','Closing the HDMI session','The TV is closing the previous HDMI input in the background. You can stay in this app.'],
     checking:['audio','Checking the audio path','The TV is checking that audio stays idle before it releases the driver.'],
-    restoring:['restore','Restoring HDMI settings','The driver is off. The TV is verifying the original settings on all four HDMI inputs.'],
+    restoring:['restore','Restoring HDMI settings','The driver is off. The TV is checking all four HDMI inputs and restoring eARC if needed.'],
     decoder:['play','Waiting for playback to stop','The audio decoder is still active. Stop playback on your HDMI source to continue.'],
     power:['standby','Waiting for the TV to wake','Leave the TV on and keep this app open while the TV finishes waking up.'],
     unconfirmed:['diagnostics','Waiting for audio status','If playback has stopped and this message stays on screen, create a support report in Diagnostics.'],
@@ -394,7 +395,11 @@
     const events=(data.events||[]).slice().reverse();
     const rows=events.slice(page*6,page*6+6);
     const names={recording_started:'Recording started',enabled:'DTS enabled',listening:'Listening for a signal',claimed:'Load permission used',audit_complete:'Driver checks passed',
-      loaded:'Driver loaded',verified:'Audio path verified',standby:'TV entered standby',awake:'TV awake',retired:'Driver released',
+      loaded:'Driver loaded',verified:'Audio path verified',standby:'Startup permission renewed',awake:'TV awake',retired:'Driver released',
+      standby_power:'Waiting for Active Standby',standby_audio:'Standby audio path still busy',standby_read:'Standby reading unavailable',
+      standby_sampling:'Checking quiet audio in standby',standby_clock:'HDMI clock changed in standby',standby_changed:'Standby audio state changed',
+      standby_gap:'Gap in standby observations',standby_ready:'Standby audio stable',standby_released:'Waiting for shutdown acknowledgement',
+      standby_ack:'Shutdown acknowledged',
       model_restored:'Original HDMI setting restored',disable_requested:'Disable requested',stopped:'Supervisor stopped',refused:'Operation declined'};
     const controls=[['Close',dismiss]];
     if(page>0) controls.push(['Newer',()=>traceEvents(data,page-1)]);
@@ -508,7 +513,7 @@
       case 'powerOn': case 'firstStream':
         if(active() && id!==s.choice) {
           if(needsHelp()){toast('Restore the previous installation in Manage first.');return;}
-          confirm('Change startup mode?', 'The driver will stop safely, restore your saved HDMI setting, then enable DTS with the new mode. Audio may pause.\n\nNew mode  ·  '+modes[id], 'Change mode',()=>change('disable',id));
+          confirm('Change startup mode?', 'The driver will stop safely, restore your saved HDMI setting, then enable DTS with the new mode. HDMI and eARC may briefly reconnect.\n\nNew mode  ·  '+modes[id], 'Change mode',()=>change('disable',id));
         } else if(!active()) {
           s.choice=id;render(id);toast('Selected for the next activation');
         } else toast('This mode is already selected');
@@ -519,7 +524,7 @@
           const before=data.installation.activation.before;
           const what=remove?'Remove the startup entry, supervisor, driver and receipt. You can then remove this app in Homebrew Channel.':'Keep the software and receipt so you can enable DTS later.';
           confirm(remove?'Restore TV and uninstall?':'Restore HDMI setting?',
-            'Stop DTS, restore '+before+' and verify all four HDMI inputs. The TV may close the previous HDMI viewer in the background. Sources may briefly reconnect.\n\n'+what,
+            'Stop DTS, restore '+before+' and verify all four inputs. The previous HDMI viewer may close. HDMI and eARC may reconnect briefly. The app will restore HDMI sound if needed.\n\n'+what,
             remove?'Restore and uninstall':'Restore',()=>change(id),remove);
         });
         break;

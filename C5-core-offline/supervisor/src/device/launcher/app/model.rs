@@ -58,7 +58,7 @@ pub(super) fn restore_key(
         "model restoration not confirmed",
     )
 }
-pub(super) fn restore(original: &str) -> std::io::Result<()> {
+pub(super) fn restore(original: &str, manager: Option<&Locked>) -> std::io::Result<()> {
     let run = || -> Result<()> {
         system()?;
         check(owner()? == 0 && absent()?, "driver still active")?;
@@ -75,14 +75,25 @@ pub(super) fn restore(original: &str) -> std::io::Result<()> {
         trace::record(Milestone::ModelRestored);
         // A previous stop may already have restored the key without
         // refreshing the hardware. Verify even after activation is cleared.
-        if standalone::verify_restored().is_ok() {
+        // A background rollback can restore the key but may not interrupt
+        // an HDMI connection. A retry must also finish any pending eARC check.
+        let Some(lock) = manager else {
+            return standalone::verify_restored().map_err(|_| "HDMI restoration pending");
+        };
+        if disk(lock.return_check())?.is_none() && standalone::verify_restored().is_ok() {
             return Ok(());
         }
         // Preserve the one-key recovery even on a changed firmware, but
         // never attempt a live refresh there.
         support::target()
-            .and_then(|()| standalone::refresh_installed(false))
-            .map_err(|_| "HDMI restoration pending")
+            .and_then(|()| standalone::restore_installed(lock))
+            .map_err(|e| {
+                if e == "eARC restoration pending" {
+                    e
+                } else {
+                    "HDMI restoration pending"
+                }
+            })
     };
     run().map_err(std::io::Error::other)
 }

@@ -11,6 +11,7 @@ const PENDING: &str = "pending";
 const ARMED: &str = "armed";
 const SPENT: &str = "spent";
 const OFF: &str = "disabled";
+const RETURN: &str = "earc-restore";
 const STOP: &str = "stop";
 const LIMIT: u64 = 512;
 
@@ -42,7 +43,7 @@ pub(super) struct Store {
     build: String,
     uid: u32,
 }
-pub(super) struct Locked(Store);
+pub(in crate::device) struct Locked(Store);
 impl Drop for Locked {
     fn drop(&mut self) {
         // A fork in another thread can temporarily duplicate the open file
@@ -158,7 +159,7 @@ impl Store {
     }
     pub(super) fn request(&self) -> io::Result<Request> {
         self.check_dir()?;
-        if self.entry(OFF)?.is_some() {
+        if self.entry(OFF)?.is_some() || self.entry(RETURN)?.is_some() {
             return Ok(Request::Disable);
         }
         if self.entry(STOP)?.is_some() {
@@ -228,6 +229,21 @@ impl Store {
     }
 }
 impl Locked {
+    // A pending eARC check is a veto, never permission to start the driver.
+    // Only the foreground restore writes it, immediately before a return-port
+    // update. The installation lock and this directory lock serialize retries.
+    pub(in crate::device) fn return_check(&self) -> io::Result<Option<Vec<u8>>> {
+        self.0.check_dir()?;
+        Ok(self.0.entry(RETURN)?.map(|(_, bytes)| bytes))
+    }
+    pub(in crate::device) fn begin_return(&self, data: &[u8]) -> io::Result<()> {
+        require(!data.is_empty() && data.len() <= LIMIT as usize)?;
+        self.0.create(RETURN, data)
+    }
+    pub(in crate::device) fn finish_return(&self, expected: &[u8]) -> io::Result<()> {
+        require(self.return_check()?.as_deref() == Some(expected))?;
+        self.0.clear(RETURN)
+    }
     // Called with a fresh lock, never by an active Lease. Keep the receipt
     // for inspection. A prior crash may have left LG advertising DTS.
     pub(super) fn reconcile(&self, restore: impl FnOnce() -> io::Result<()>) -> io::Result<bool> {
@@ -257,9 +273,10 @@ impl Locked {
         require(self.request()? == Request::Disable)?;
         if let Some((key, c)) = self.0.status()? {
             restore()?;
-            require(self.0.status()? == Some((key, c)))?;
+            require(self.return_check()?.is_none() && self.0.status()? == Some((key, c)))?;
             self.0.clear(key)?;
         }
+        require(self.return_check()?.is_none())?;
         self.0.clear(STOP)?;
         self.0.clear(OFF)
     }

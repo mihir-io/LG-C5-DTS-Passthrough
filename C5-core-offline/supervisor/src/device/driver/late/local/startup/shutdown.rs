@@ -1,6 +1,7 @@
 //! Active Standby can leave the HDMI clock and format unchanged. Require
 //! LG's completed power transition, stopped slots and muted outputs together.
 use super::*;
+use crate::device::launcher::trace::{record, Event};
 
 fn asleep(state: &Value) -> bool {
     state["state"] == "Active Standby" && state.get("processing").is_none()
@@ -34,11 +35,16 @@ struct Sample {
     frame: Frame,
     counters: crate::Stats,
 }
-fn sample(id: u64) -> Result<Sample> {
-    check(asleep(&luna("power", json!({}))?), "outside standby")?;
+fn sample(id: u64) -> std::result::Result<Sample, Option<Event>> {
+    let missing = |_| Some(Event::StandbyRead);
+    let power = luna("power", json!({})).map_err(missing)?;
+    if !asleep(&power) {
+        let in_transition = power["state"] != "Active" || power.get("processing").is_some();
+        return Err(in_transition.then_some(Event::StandbyPower));
+    }
     // The decoder slots and outputs are shared by every input. Port one
     // supplies a consistent EDID sample, without selecting any source.
-    let mut f = Frame::read(1)?;
+    let mut f = Frame::read(1).map_err(missing)?;
     #[cfg(feature = "boot-lab")]
     if !quiet(&f, id) {
         eprintln!(
@@ -50,13 +56,15 @@ fn sample(id: u64) -> Result<Sample> {
             f.outputs.1
         );
     }
-    check(quiet(&f, id), "standby audio busy")?;
+    if !quiet(&f, id) {
+        return Err(Some(Event::StandbyAudio));
+    }
     f.begin = 0;
     f.end = 0;
     f.outputs.0 = 0;
     Ok(Sample {
         frame: f,
-        counters: counters()?,
+        counters: counters().map_err(missing)?,
     })
 }
 
@@ -64,8 +72,18 @@ fn sample(id: u64) -> Result<Sample> {
 pub(super) struct Monitor {
     prior: Cell<Option<(u64, u64, Sample)>>,
     stable: Cell<bool>,
+    last_event: Cell<Option<Event>>,
 }
 impl Monitor {
+    // Repeated ticks do not fill the optional RAM history. Diagnostics
+    // never enter the stability comparison or authorize rearming.
+    fn note(&self, event: Option<Event>) {
+        if self.last_event.replace(event) != event {
+            if let Some(e) = event {
+                record(e);
+            }
+        }
+    }
     fn update(&self, t: u64, sample: Option<Sample>) -> bool {
         let previous = self.prior.take();
         self.stable.set(false);
@@ -79,17 +97,34 @@ impl Monitor {
             {
                 start
             }
-            _ => t,
+            Some((_, last, old)) => {
+                let reason = if t.checked_sub(last).is_none_or(|dt| dt > 2_000_000) {
+                    Event::StandbyGap
+                } else if old.frame.hdmi[4..] != s.frame.hdmi[4..] {
+                    Event::StandbyClock
+                } else {
+                    Event::StandbyChanged
+                };
+                self.note(Some(reason));
+                t
+            }
+            None => {
+                self.note(Some(Event::StandbySampling));
+                t
+            }
         };
         self.prior.set(Some((since, t, s)));
         self.stable.set(t.saturating_sub(since) >= 2_100_000);
+        if self.ready() {
+            self.note(Some(Event::StandbyReady));
+        }
         self.ready()
     }
     pub(super) fn ready(&self) -> bool {
         self.stable.get()
     }
     pub(super) fn observe(&self, id: u64) -> bool {
-        let s = sample(id).ok();
+        let s = sample(id).inspect_err(|reason| self.note(*reason)).ok();
         self.update(standby::awake(), s)
     }
     pub(super) fn confirm(&self, id: u64) -> Result<()> {
@@ -178,6 +213,28 @@ mod tests {
         g.outputs.1[0] = "1".into();
         assert!(!quiet(&g, 73));
     }
+    #[test]
+    fn quiet_hardware_still_needs_a_stable_clock_and_uninterrupted_samples() {
+        let m = Monitor::default();
+        for i in 0..9 {
+            let mut s = fixture();
+            s.frame.hdmi[5] = (468751 + i % 2).to_string();
+            assert!(quiet(&s.frame, 73));
+            assert!(!m.update(i * 1_030_000, Some(s)));
+        }
+        assert_eq!(m.last_event.get(), Some(Event::StandbyClock));
+        assert!(!m.update(11_000_000, Some(fixture())));
+        assert_eq!(m.last_event.get(), Some(Event::StandbyGap));
+        assert!(!m.update(12_030_000, Some(fixture())));
+        assert!(!m.update(13_060_000, Some(fixture())));
+        assert!(m.update(14_090_000, Some(fixture())));
+        assert_eq!(m.last_event.get(), Some(Event::StandbyReady));
+        let mut changed = fixture();
+        changed.frame.arc_fields = json!({"Underflow":"372"});
+        assert!(!m.update(14_100_000, Some(changed)));
+        assert_eq!(m.last_event.get(), Some(Event::StandbyChanged));
+    }
+
     #[test]
     fn wake_or_movement_cancels_standby_evidence() {
         let monitor = Monitor::default();

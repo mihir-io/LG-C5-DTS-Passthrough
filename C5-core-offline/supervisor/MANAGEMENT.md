@@ -59,7 +59,7 @@ The previous background stop could restore the model and finish without updating
 
 All four hardware EDIDs must parse, match their physical ports, have valid checksums, contain no DTS descriptors and match a second read. A repaired input must also match its full predicted digest. The controller derives that target by reversing the known audio edit on the current profile. It preserves unrelated video and timing data. The receipt stores the original model setting. It does not archive full HDMI profiles.
 
-A background stop can verify a clean set of inputs. Only the foreground manager can refresh an eligible connected source, with an absent driver and a verified eARC path. A disconnected, unsupported or return port is never pulsed. If any port remains stale or unreadable, the app keeps the receipt and withholds completion. Keep the app installed, check the connections and retry from Manage. A source can still retain its own cached copy until it reads the TV again.
+A background stop can restore the model and verify the four hardware profiles. Only a foreground app request can refresh an eligible connected source after the driver is gone. Enable skips the return port. Starting with 0.1.17, an explicit restore can [repair a stale active eARC port](src/device/standalone/refresh/return_audio.rs) after checking the other three. A disconnected or unsupported input is never pulsed. If any input remains stale or unreadable, retain the receipt and retry. A source may retain its cached copy until it rereads the TV.
 
 ## What the installer owns
 
@@ -72,6 +72,7 @@ The [layout code](src/device/launcher/app/files.rs) uses fixed paths under `/var
 | `c5-launcher/bin/earc_route-5.4.ko` | Pinned C module, mode 0600. Stored until uninstall. Loading it needs separate authorization. |
 | `init.d/41-c5-dts` | Executable copy of the same controller, mode 0700. No generated shell script or additional system service. Retired before deleting the pair. |
 | `pending`, `armed`, `spent`, `stop`, `disabled` in `c5-launcher` | Mutable activation state, including the selected mode and requests to stop or disable. Separate from the installation receipt. |
+| `c5-launcher/earc-restore` | Temporary private record for a pending return-port repair. Stores the physical port and hashes of the two EDID images and receiver descriptors. Blocks activation and final removal while verification is pending. |
 | `.c5-dts-staging` and the temporary `startup` entry | Private staging during publication or removal. Valid intermediate layouts can be resumed. Unknown or incomplete content stops cleanup. |
 | Temporary owner files and `/tmp/c5-dts-debug/trace` | A private RAM stage belongs to the active owner. The trace exists only on request and is explicitly cleared at uninstall. |
 
@@ -187,7 +188,7 @@ During a separate refresh, **eARC Support → Off** succeeded. Sound Out changed
 
 Three separate conditions explain the difference between a saved setting, an advertised format and a working driver.
 
-1. **HDMI capability.** LG can save `TrueHD+dts` while a connected source still reads an older EDID. An explicit enable or restore in the foreground app can now [request an audio-only EDID update](src/device/standalone/refresh.rs) through LG's input manager. The driver must be absent. The controller checks the return port, confirmed eARC capability, bitstream preference, current EDID, speaker map, both LG control records and reversibility. A connected, eligible input with a stale offer can receive one hot-plug pulse. The controller verifies the resulting EDID and takes new observations before any further action. It leaves the return port, already correct inputs and ineligible inputs alone. A missing reply never authorizes a second pulse.
+1. **HDMI capability.** LG can save `TrueHD+dts` while a connected source still reads an older EDID. An explicit enable or restore in the foreground app can now [request an audio-only EDID update](src/device/standalone/refresh.rs) through LG's input manager. The driver must be absent. The controller checks the return port, confirmed eARC capability, bitstream preference, current EDID, speaker map, both LG control records and reversibility. A connected, eligible input with a stale offer can receive one hot-plug pulse. The controller verifies the resulting EDID and takes new observations before any further action. It skips already correct and ineligible inputs. Only a foreground restore in 0.1.17 or later can touch a stale return port. A missing reply never authorizes a second pulse.
 2. **First DTS-HD stream.** Opening the app can stop the PCM decoder while the HDMI mode remains PCM. Returning to HDMI can reopen PCM without another mode notification. The [event parser](src/device/driver/late/local/continuity.rs) recognizes the service stop, decoder configuration, PCM selection and successful start, transition out of PCM, matching slot stop and subsequent DTS-HD request. The configuration and start must agree on their worker. Stop may come from another worker of the same service. The two HDMI events must still have the same reader and physical input. This evidence qualifies one specific retained pipeline shape during the hardware audit. It cannot authorize a load by itself. Missing history or an ambiguous graph can still cause a guarded stop.
 3. **Driver release.** The [release check](src/device/driver/late/local/startup.rs) recognizes a retained 48 or 192 kHz clock when the foreground app requests retirement of its own loaded driver. It requires the HDMI decoder to be stopped and muted, its peer closed, no encoded output, and an unchanged audio graph, EDID and counters for at least 2.1 seconds. If LG keeps reporting DTS at 48 kHz or DTS-HD at 192 kHz, the supervisor also checks that video InfoFrames continue arriving on that port while audio InfoFrames have stopped. It compares the audio count and link generation across the whole release window and checks again immediately before release. InfoFrames carry metadata. Their absence alone would be insufficient. This exception is unavailable for insertion.
 
@@ -313,3 +314,30 @@ One additional First DTS stream attempt saw the HDMI signal and consumed the sta
 An isolated replay paired the 127 rejected manager decisions with the nearest full decoder observations from the same driver instance (maximum separation 193 ms). The new selection check identified the expected HDMI 1 viewer in all 85 empty Pass Through samples and all 42 empty PCM samples. It refused all 381 variants with a running decoder, HDMI in front or a different owner. These checks exercise viewer selection only. They cannot establish whether webOS will close a viewer or whether the subsequent hardware release checks will pass.
 
 Build checks passed on the builder with 224 native and 222 emulated ARM unit tests, seven example tests per target, Clippy with warnings denied and 375 assertions against the UI extracted from the standard IPK.
+
+## Version 0.1.17 development build
+
+### Reproducing the stale eARC profile
+
+After a new boot on the reference C5, the saved and effective model was `TrueHD`. HDMI 1 and HDMI 2 still advertised DTS core and DTS-HD, with no audio driver running. In 0.1.16, Restore repaired HDMI 1 and correctly withheld success because HDMI 2 was still stale. Its update loop excluded the active return port even though verification included it.
+
+A separate, controlled update through LG's input manager restored the expected full HDMI 2 image at the first read, 0.23 seconds after the request. Its original Dolby descriptor ended in `670400`, different from the `675400` variant on another input. LG dropped the ARC route and selected TV Speaker. The hardware reported eARC again by 1.23 seconds, but return audio was still inactive after 15 seconds. Selecting HDMI (ARC) Device in the app's sound checklist restored active eARC. This was a manual recovery on 0.1.16.
+
+### Foreground restore
+
+1. Check the installed receipt, absent driver, original effective and saved model, app in front, cable, bitstream selection, verified eARC route, receiver capabilities and both LG control records. Preserve unrelated EDID data. Check that reversing the proposed edit reproduces the entire current image.
+2. Handle eligible stale source ports first. Check all other hardware images before updating the return port. Write a small recovery record under the activation lock before issuing its single hot-plug reset.
+3. Observe LG's output selection and link. Allow natural recovery. If LG settles on TV Speaker with the eARC hardware available, request only the previous HDMI output through the checklist's verified setter. Recheck the selection and hardware before writing. Never select HDMI over Bluetooth or Optical. A missing reply does not trigger a second write during that attempt.
+4. Require the expected full return image, all four original offers without DTS, the active eARC route, the same receiver capability digest and the transmitter's On state. A settings toggle or a cable indication alone is insufficient. A failed check leaves the request pending. A retry rechecks the route and all inputs, including sources that LG may have republished while reconnecting.
+
+### Why an automatic start can be skipped
+
+The recurring owner spends its launch permission before loading. In this incident the previous `spent` record survived a fresh boot. There was no `armed` record, live owner or loaded driver. The boot job was present and the factory model returned to its original value shortly after startup. The recorded HDMI CEC wake reason identifies what woke the TV. It gives no evidence about how the prior session ended.
+
+[Automatic retirement](src/device/driver/late/local/startup/shutdown.rs) requires completed Active Standby, a stopped and muted HDMI decoder, quiet outputs and matching observations for 2.1 seconds. A gap over two seconds restarts the observation window. The comparison includes HDMI N and CTS, output counters and the driver state. Final verification, clean removal, healthy LG audio services and the controller acknowledgement all precede renewal. A full shutdown can end either process before those checks complete. Offline tests also reproduced a missed renewal window by varying CTS by one count despite quiet decoders. No prior-boot log identifies the failed step on this TV.
+
+Verbose mode now distinguishes the power transition, busy audio, missing samples, a changing HDMI clock or other readings, sampling gaps, quiet hardware, driver retirement, acknowledgement and renewal. It remains optional and RAM-only. Capture these events externally during a controlled shutdown because a full reboot clears them. The crash safeguard remains in place.
+
+### Offline validation
+
+The builder passed 230 native and 228 emulated ARM unit tests, seven example tests per target, the boot-lab variant, formatting and Clippy. The 24-file package passed the native service checks and 429 UI assertions. In a separate test copy, simulated device replies exercised every subset of the four stale ports with both automatic and speaker-fallback recovery. Two retries covered a failed output change and a newly stale source. The 127 saved viewer-release observations and their 381 refusal variants also passed. A live 0.1.17 app restore and shutdown trace are pending.

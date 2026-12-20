@@ -5,7 +5,8 @@
 use super::*;
 use driver::late::local::startup;
 use guard::{receive, say, Guard};
-use state::{Locked, Request, Store};
+pub(super) use state::Locked;
+use state::{Request, Store};
 use std::os::unix::fs::MetadataExt;
 use std::sync::mpsc::Receiver;
 
@@ -13,7 +14,7 @@ pub(super) mod app;
 #[cfg(feature = "boot-lab")]
 pub(in crate::device) mod boot_lab;
 mod package;
-mod trace;
+pub(super) mod trace;
 use trace::Event as Milestone;
 mod state;
 #[cfg(feature = "boot-lab")]
@@ -292,8 +293,10 @@ fn owner_loop<B: Backend>(locked: Locked, b: &B, pipe: &mut impl Wire) -> Result
         b.released()?;
         trace::record(Milestone::Retired);
         if parked && disk(lease.request())? == Request::Run {
+            trace::record(Milestone::StandbyReleased);
             pipe.send("standby-released")?;
             check(pipe.read(6)? == "ack-standby", "standby acknowledgement")?;
+            trace::record(Milestone::StandbyAck);
             if disk(lease.request())? == Request::Run {
                 disk(lease.standby_exit())?;
                 trace::record(Milestone::Standby);

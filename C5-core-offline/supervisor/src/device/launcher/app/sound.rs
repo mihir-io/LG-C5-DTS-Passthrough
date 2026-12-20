@@ -123,6 +123,10 @@ fn change(
     Err("sound setting unconfirmed")
 }
 
+pub(super) fn reconnect(guard: impl FnOnce() -> Result<()>) -> Result<()> {
+    change("outputHdmi", luna, || sleep(160), guard).map(|_| ())
+}
+
 pub(super) fn command(name: &str) -> Result<Value> {
     if name != "read" {
         action(name)?;

@@ -52,7 +52,8 @@ fn reversible_edid_for_every_source_and_return_port() {
                     let on = trial(port, sink, &orig, cached, true, "").unwrap();
                     let back = trial(port, sink, &full, cached, false, "").unwrap();
                     if port == sink {
-                        assert!(on.is_none() && back.is_none());
+                        assert!(on.is_none());
+                        assert_eq!(back.unwrap().edit.after, sha(&orig));
                         continue;
                     }
                     let a = on.unwrap();
@@ -71,6 +72,32 @@ fn reversible_edid_for_every_source_and_return_port() {
             }
         }
     }
+}
+
+#[test]
+fn measured_return_profile_has_its_own_dolby_descriptor() {
+    let stock = "2c0f7f07150750570600670400";
+    let hd = "320f7f071507505706003d1ec05f7e07670400";
+    let before = edid::fixture(2, 128, hd);
+    let after = edid::fixture(2, 128, stock);
+    for cached in [hd, stock] {
+        let a = trial(2, 2, &before, cached, false, "").unwrap().unwrap();
+        assert_eq!(a.edit.target, stock);
+        assert_eq!(a.edit.after, sha(&after));
+        assert!(trial(2, 2, &after, cached, true, "").unwrap().is_none());
+    }
+    for change in [
+        "unplugged",
+        "pcm",
+        "arc",
+        "receiver",
+        "off",
+        "optical",
+        "non_dynamic",
+    ] {
+        assert!(trial(2, 2, &before, hd, false, change).unwrap().is_none());
+    }
+    assert!(trial(2, 2, &before, DTS, false, "").is_err());
 }
 
 #[test]
@@ -157,8 +184,7 @@ fn restore_all_live_offers_and_verify_full_images_before_completion() {
                 }
             }
             let result = verify_offers(&targets, |p| Ok(images[p - 1].clone()));
-            // Never pulse the return input, never claim success if it is stale.
-            assert_eq!(result.is_ok(), mask & (1 << (sink - 1)) == 0);
+            assert!(result.is_ok());
         }
     }
 }

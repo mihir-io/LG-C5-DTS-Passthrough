@@ -1,10 +1,10 @@
 # DTS Passthrough for webOS
 
-Version 0.1.16 is an experimental control app for **LG OLED77C5PUA, webOS 25, firmware 33.31.69**. Read the [0.1.16 release requirements and removal steps](https://github.com/mihir-io/LG-C5-DTS-Passthrough/releases/tag/v0.1.16) before installing. This package requires a verified eARC path for automatic startup. It supports DTS core and DTS-HD Master Audio from external HDMI sources. Earlier lab tests passed DTS core over ARC and Optical. This build includes [HDMI badge support](../badges/README.md) for DTS and DTS-HD. See the [controller checks and recovery contract](../supervisor/MANAGEMENT.md).
+Version 0.1.17 is an offline-tested development build of the experimental control app for **LG OLED77C5PUA, webOS 25, firmware 33.31.69**. The latest release remains [0.1.16 with its requirements and removal steps](https://github.com/mihir-io/LG-C5-DTS-Passthrough/releases/tag/v0.1.16). This package requires a verified eARC path for automatic startup. It supports DTS core and DTS-HD Master Audio from external HDMI sources. Earlier lab tests passed DTS core over ARC and Optical. This build includes [HDMI badge support](../badges/README.md) for DTS and DTS-HD. See the [controller checks and recovery contract](../supervisor/MANAGEMENT.md).
 
-## Updating to 0.1.16
+## Updating to 0.1.17
 
-You can update 0.1.15 in place. The app may ask you to allow TV access again. For earlier versions, stop playback, disable DTS and complete **Manage → Restore TV and uninstall** before upgrading. Keep the receipt until restoration completes.
+Stop playback and keep the receiver/soundbar powered. The controller changed in 0.1.17. If the previous version cannot restore the TV, keep the installed audio files and receipt, update the app package and grant access if prompted. Use **Restore options** to finish removing the previous audio software. Then install the new audio software from Overview.
 
 ## Moving from 0.1.7
 
@@ -34,7 +34,11 @@ When you select **Disable DTS**, keep the app open. The red caption and icon ide
 
 The web app sends a fixed operation with an empty object via webOS Luna Service 2. The [C service](service/bridge.c) checks the bus-supplied application ID and [operation list](service/operations.h). It checks the release hashes and runs one controller request at a time. Only the permission probe, unprivileged service restart request and support report are available before administrator authorization. The [Rust controller](../supervisor/src/device/launcher/app.rs) owns installation, state transitions, compatibility, release and removal. The native service exits after about a minute without requests. It is separate from the audio supervisor.
 
-When you enable DTS or restore the TV, the app can [refresh the HDMI audio profiles](../supervisor/src/device/standalone/refresh.rs) for connected bitstream inputs whose advertised formats are stale. The source may briefly reconnect. This leaves the return port, eARC setting and HDMI services alone. If the TV moves to TV Speaker after a manual settings change, review **Sound Out** and select the intended receiver/soundbar connection.
+When enabling DTS, the app can [refresh stale source profiles](../supervisor/src/device/standalone/refresh.rs) on connected bitstream inputs. It leaves the eARC return port alone.
+
+**Disable DTS** and **Restore TV and uninstall** can also repair a stale profile on the active eARC port. The app checks the other inputs first. The return link may drop briefly. If LG falls back to TV Speaker during this repair, the app requests HDMI sound again and checks for an active eARC connection. It leaves the eARC Support toggle unchanged.
+
+If the app cannot confirm eARC, keep the receiver/soundbar connected and powered. Check **Sound Out → HDMI (ARC) Device** on the TV, then select **Retry restore**. Keep the installation and receipt until the app confirms completion.
 
 A source can keep its HDMI clock active after playback stops. The [release check](../supervisor/src/device/driver/late/local/startup.rs) evaluates the decoder slots, source state, output and counters together. A stale DTS-HD request on a stopped decoder can identify the previous HDMI viewer. Closing that viewer in the background still requires an independent check that the audio path is idle before the driver can unload.
 
@@ -101,4 +105,5 @@ The package build checks the input pair, exercises service dispatch, builds the 
 - **Version 0.1.12, offline.** The packaged UI passed 368 assertions. During a simulated busy status read after an access grant the app recovered with a second read. Two failed reads produced a status warning. A rejected operation still showed a failure. Both startup modes ran badge preparation once after a transient verification failure. The native service, Rust supervisor and kernel module match 0.1.11 byte for byte.
 - **Version 0.1.15.** Four live DTS-HD MA sessions ended through the manager in both startup modes, including cases where the source kept playing. An additional First DTS stream startup needed recovery before the successful retry. See [timing, checks and limitations](../supervisor/MANAGEMENT.md#version-0115-background-hdmi-release).
 - **Version 0.1.16.** The IPK was installed on the reference C5. The packaged UI passed 420 offline assertions. Repeated service checks keep the dialog, phase caption and remote focus in place. The audio service, supervisor and kernel module match 0.1.15 byte for byte.
-- **Still to test on this release** — cold boot and extended standby with the packaged badge reader.
+- **Version 0.1.17, offline.** The packaged UI passed 429 assertions. The Rust suites passed on the builder and under ARM emulation. A separate replay exercised recovery with lost service replies and another stale input during reconnection.
+- **Still to test on the C5** — repair of a stale return port through the 0.1.17 app, actual sound recovery and the shutdown sequence before a fresh boot.

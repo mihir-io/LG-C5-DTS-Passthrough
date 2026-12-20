@@ -85,7 +85,7 @@ function mock(init) {
       case 'receipt':return {data:{filesMatch:store.filesMatch,activation:store.mode?{mode:store.mode}:null,
         installation:{receipt:'c5-launcher/installation.json',directories:['c5-launcher','c5-launcher/bin'],runtime:{temporaryDiagnostics:'/tmp/c5-dts-debug/trace',module:'earc_route'},
           files:['c5-launcher/bin/c5-supervisor','c5-launcher/bin/earc_route-5.4.ko','init.d/41-c5-dts'].map(path=>({path,mode:'0700',sha256:digest})),
-          activation:{setting:'tv.model.edidType',before:'TrueHD',enabled:'TrueHD+dts',stateFiles:['pending','armed','spent','stop','disabled']}}}};
+          activation:{setting:'tv.model.edidType',before:'TrueHD',enabled:'TrueHD+dts',stateFiles:['pending','armed','spent','stop','disabled','earc-restore']}}}};
       case 'install':store.state='disabled';return {data:{installed:true,activationRequested:false}};
       case 'firstStream':case 'powerOn':
         store.mode=method==='powerOn'?'power-on':'first-stream';
