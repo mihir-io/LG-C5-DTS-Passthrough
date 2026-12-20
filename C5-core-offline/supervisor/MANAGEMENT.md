@@ -340,4 +340,25 @@ Verbose mode now distinguishes the power transition, busy audio, missing samples
 
 ### Offline validation
 
-The builder passed 230 native and 228 emulated ARM unit tests, seven example tests per target, the boot-lab variant, formatting and Clippy. The 24-file package passed the native service checks and 429 UI assertions. In a separate test copy, simulated device replies exercised every subset of the four stale ports with both automatic and speaker-fallback recovery. Two retries covered a failed output change and a newly stale source. The 127 saved viewer-release observations and their 381 refusal variants also passed. A live 0.1.17 app restore and shutdown trace are pending.
+The builder passed 230 native and 228 emulated ARM unit tests, seven example tests per target, the boot-lab variant, formatting and Clippy. The 24-file package passed the native service checks and 429 UI assertions. In a separate test copy, simulated device replies exercised every subset of the four stale ports with both automatic and speaker-fallback recovery. Two retries covered a failed output change and a newly stale source. The 127 saved viewer-release observations and their 381 refusal variants also passed.
+
+### App restore and power cycles on the C5
+
+On firmware 33.31.69, the test used the remote to grant access, install the audio software and operate the app. A separate observer recorded the physical EDIDs, sound settings, transmitter, driver and launch state. Both fresh boots produced the same stale HDMI 2 offer during restoration as the original incident. The tests used PCM or silence. They verified the TV output without an audible check at the receiver.
+
+| Observed during Disable | After visiting two inputs | HDMI 1 only |
+| --- | --- | --- |
+| Driver release | Needed a return to idle HDMI 3, then reopening the app | Automatic in about 3.5 s |
+| Four physical EDIDs and saved model | Matched the original images and `TrueHD` | Matched the original images and `TrueHD` |
+| TV Speaker to HDMI Sound Out | Automatic in 2.7 s | Automatic in 2.7 s |
+| TV Speaker to active eARC and transmitter On | 8.2 s | 8.0 s |
+| App cleared recovery state | 1.5 s after active eARC | 1.5 s after active eARC |
+
+The app updated HDMI 2 last. The eARC cable became visible before the transmitter started. The app waited for the live route and left eARC Support on. In the single-input run, Disable took about 21.5 seconds from recording the stop request to clearing recovery. No additional button presses or input changes were needed. Neither run reported a DSP reset.
+
+**Shutdown and wake.** Quick Start+ was off. With the source awake in one run and asleep in the other, the TV entered Active Standby via the TV remote. In the second run a CEC Standby request alone left the TV active. The supervisor trace showed quiet sampling, verified retirement, release and acknowledgement. Renewal followed the first standby audio event by 5.59 and 5.50 seconds respectively. The C5 recorded `hdmiCec` and a fresh boot on both wakes. The supervisor started on both boots and the driver loaded on eligible audio. A running owner with `spent` is expected. The earlier case of `spent` surviving without an owner did not recur. The original shutdown has no surviving trace to explain the missed renewal.
+
+**Two outstanding cases**
+
+* After visiting HDMI 1 and HDMI 3, LG kept two stopped and muted decoders bound. The peer had zero channels and an unknown decoder format but still requested PCM. All 366 pending app samples showed this pair. An isolated replay reproduced the refusal. Changing only the peer's requested codec to `UNKNOWN` in the replay allowed the check to pass. This does not establish that releasing a real driver in that state is safe. The app resumed the pending restore after a return to idle HDMI 3, without a forced unload.
+* On the first enable after the eARC repair, HDMI 1 advertised both DTS formats in the app. In the single-input capture, its hardware image reverted to stock on the first sample with the HDMI viewer in front. The supervisor remained `armed` with 48 kHz PCM and no driver. Repeating Disable and Enable through the app kept the DTS offer across viewer startup. The driver then loaded about 4.2 seconds after the first HDMI 1 observation. A successful in-app readback alone cannot guarantee the next viewer will keep that offer.
