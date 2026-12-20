@@ -148,21 +148,54 @@ const qt=k=>'[data-key="'+k+'"]';
       eq(await badgeCalls(),['prepareBadges','soundRead']);
     }
     console.log('Both enable modes, no automatic input selection, partial and unavailable panel refresh passed');
+    const waitPhase=async(text,request=1)=>{
+      await page.waitForFunction(([text,request])=>{
+        const active=document.querySelector('.restore .phase');
+        return active?.textContent===text && !document.querySelector('.restore button[aria-disabled]') &&
+          fixture.requested.filter(m=>m==='disable'||m==='uninstall').length===request;
+      },[text,request],{timeout:8000});
+      await checkLayout();
+      eq(await page.locator('.phase').evaluate(e=>getComputedStyle(e).color),'rgb(255, 120, 120)');
+      eq(await current(),'option0');
+    };
     await start({state:'loaded',mode:'first-stream',sameRelease:false,wait:1,waitReason:'checking'},1280);
     await heading('Restore the TV');eq((await calls()).includes('check'),false);
     await click('uninstall');await title('Restore TV and uninstall?');await click('option1');
-    await title('Waiting for driver release');
-    eq(await page.locator('.dialog').innerText().then(t=>t.includes('Checking that the audio path stays idle')),true);
+    await title('Restoring your TV');await waitPhase('Checking the audio path');
     await title('Audio software removed');
     eq((await calls()).filter(c=>c==='uninstall').length,2);
     eq(await page.locator('.dialog').innerText().then(t=>t.includes('All four HDMI profiles were verified')),true);
-    await start({state:'loaded',mode:'power-on',wait:1,waitReason:'detaching'},1280);
+
+    // Do not replace the modal, move the remote focus or re-announce a
+    // repeated phase when a service call completes with the same reason.
+    await start({state:'loaded',mode:'power-on',wait:4,waitReason:'detaching'},1280);
     await click('disable');await title('Restore HDMI setting?');
     eq(await page.locator('.dialog').innerText().then(t=>t.includes('previous HDMI viewer')),true);
-    await click('option1');await title('Waiting for driver release');
-    eq(await page.locator('.dialog').innerText().then(t=>t.includes('previous HDMI session')),true);
-    await checkLayout();
-    await idle();
+    await click('option1');await title('Disabling DTS');await waitPhase('Closing the HDMI session');
+    await page.evaluate(()=>{
+      window.releaseView={dialog:document.querySelector('.restore'),caption:document.querySelector('.phase'),
+        button:document.activeElement,top:document.activeElement.getBoundingClientRect().top};
+      fixture.delay=100;
+    });
+    await waitPhase('Closing the HDMI session',2);
+    eq(await page.evaluate(()=>releaseView.caption===document.querySelector('.phase')),true);
+    for(const [reason,text,id] of [['checking','Checking the audio path',3],['restoring','Restoring HDMI settings',4]]) {
+      await page.evaluate(reason=>fixture.waitReason=reason,reason);
+      await waitPhase(text,id);
+      eq(await page.evaluate(()=>releaseView.dialog===document.querySelector('.restore') &&
+        releaseView.button===document.activeElement && releaseView.top===document.activeElement.getBoundingClientRect().top),true);
+    }
+    await idle();await heading('DTS is off');
+    eq((await calls()).filter(c=>c==='disable').length,5);
+    for(const [reason,text] of [['decoder','Waiting for playback to stop'],['power','Waiting for the TV to wake'],
+      ['unconfirmed','Waiting for audio status'],['unknown','Waiting for driver release']]) {
+      await start({state:'loaded',mode:'first-stream',wait:1,waitReason:reason});
+      await click('disable');await title('Restore HDMI setting?');await click('option1');await waitPhase(text);
+      if(reason==='decoder') await back();else await keys('Enter');
+      await idle();await heading('Restoration pending');
+      eq((await calls()).filter(c=>c==='disable').length,1);
+    }
+    console.log('Disable phase color, stable dialog and focus, Check later, Back and restore passed');
     for(const setup of [{fail:'uninstall',reason:'HDMI restoration pending'},{unverified:true}]) {
       await start({state:'disabled',...setup},1280);
       await click('nav-manage');await click('uninstall');await title('Restore TV and uninstall?');

@@ -4,7 +4,7 @@
   const app=$('app'), modal=$('modal'), live=$('live');
   const labels={overview:'Overview',startup:'Startup',diagnostics:'Diagnostics',manage:'Manage',about:'About'};
   const modes={powerOn:'At power on',firstStream:'First DTS stream'};
-  const version='0.1.15';
+  const version='0.1.16';
   const formats='Pass DTS core over eARC, ARC or Optical.\nDTS-HD Master Audio requires eARC.';
   const escape=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const safeMode=mode=>mode==='first-stream'?'firstStream':'powerOn';
@@ -275,36 +275,72 @@
     }
     return false;
   }
-  async function change(method,nextMode) {
+  // The controller can skip phases or repeat a reason across several polls.
+  const restorePhases={
+    starting:['startup','Sending the stop request','The TV will stop DTS and restore your saved HDMI setting.'],
+    detaching:['port','Closing the HDMI session','The TV is closing the previous HDMI input in the background. You can stay in this app.'],
+    checking:['audio','Checking the audio path','The TV is checking that audio stays idle before it releases the driver.'],
+    restoring:['restore','Restoring HDMI settings','The driver is off. The TV is verifying the original settings on all four HDMI inputs.'],
+    decoder:['play','Waiting for playback to stop','The audio decoder is still active. Stop playback on your HDMI source to continue.'],
+    power:['standby','Waiting for the TV to wake','Leave the TV on and keep this app open while the TV finishes waking up.'],
+    unconfirmed:['diagnostics','Waiting for audio status','If playback has stopped and this message stays on screen, create a support report in Diagnostics.'],
+    waiting:['refresh','Waiting for driver release','Stop playback if it is still running. The TV will keep checking until it can safely release the driver.']
+  };
+  function restoreCaption(reason) {
+    const [glyph,phase,detail]=restorePhases[reason];
+    return badge(phase,glyph,'phase')+txt(detail);
+  }
+  function restoreProgress(title) {
+    const pause=()=>{
+      if(s.pending) return;
+      clearTimeout(quietTimer);
+      dismiss();
+      refresh(true);
+    };
+    let current='starting';
+    dialog(title,`<div class="status" role="status" aria-atomic="true">${restoreCaption(current)}</div>`,
+      [['Check later',pause]],{back:pause,cls:'restore'});
+    const status=modal.querySelector('.status');
+    const later=modal.querySelector('.actions button');
+    later.insertAdjacentHTML('beforebegin','<span class="muted">Keep this app open to finish, or return to Manage later.</span>');
+    return {
+      pause,
+      busy(){later.setAttribute('aria-disabled','true');},
+      wait(reason) {
+        later.removeAttribute('aria-disabled');
+        const next=Object.hasOwn(restorePhases,reason)?reason:'waiting';
+        if(current===next) return;
+        current=next;
+        status.innerHTML=restoreCaption(next);
+      }
+    };
+  }
+  async function change(method,nextMode,progress) {
     if(s.pending) return;
     if(s.reading){toast('Checking status. Try again in a moment.');return;}
     s.pending=true;
     const title={grant:'Requesting access',install:'Installing audio software',powerOn:'Enabling DTS',
-      firstStream:'Enabling DTS',disable:'Restoring HDMI setting',uninstall:'Restoring your TV',
+      firstStream:'Enabling DTS',disable:'Disabling DTS',uninstall:'Restoring your TV',
       verboseOn:'Starting diagnostics',verboseOff:'Stopping logging',verboseClear:'Clearing event history'}[method];
-    working(title,method==='grant'?'Waiting for Homebrew Channel':'Waiting for the local service');
+    // Keep the same modal, remote focus and phase while the service is
+    // responding. A retry is not a new phase.
+    if(method==='disable'||method==='uninstall') {
+      progress??=restoreProgress(nextMode?'Changing startup mode':title);
+      progress.busy();
+    } else working(title,method==='grant'?'Waiting for Homebrew Channel':'Waiting for the local service');
     let again=false;
     try {
       if(method==='grant') await TV.grant();
       else {
         const result=await TV.request(method);
-        if(['disable','uninstall'].includes(method)) {
+        if(progress) {
           if(result.complete===false && result.retryAfterQuiet===true) {
+            progress.wait(result.waitReason);
             again=true;
-            const pause=()=>{clearTimeout(quietTimer);dismiss();refresh(true);};
-            const hints={
-              detaching:'Waiting for webOS to release the previous HDMI session. Leave this app open.',
-              checking:'Playback has stopped. Checking that the audio path stays idle.',
-              restoring:'The driver is off. Verifying the original HDMI settings on all four inputs.',
-              decoder:'The TV still reports an active audio decoder. Stop playback and leave this app open.',
-              power:'Waiting for the TV to be fully awake. Leave this app open.',
-              unconfirmed:'The TV has not confirmed an idle audio path. If playback has stopped and this continues, create a support report in Diagnostics.'
-            };
-            dialog(result.waitReason==='restoring'?'Restoring HDMI settings':'Waiting for driver release',
-              txt(hints[result.waitReason]||'If playback is running, stop it. The app will keep checking until the TV can safely release the audio driver.')+
-              txt('New starts are blocked. If you leave now, return to Manage to finish the request.'),
-              [['Check later',pause]],{back:pause});
-            quietTimer=setTimeout(()=>{if(!document.hidden) change(method,nextMode);else pause();},3500);
+            quietTimer=setTimeout(()=>{
+              if(document.hidden) progress.pause();
+              else change(method,nextMode,progress);
+            },3500);
             return;
           }
           if(result.complete!==true || result.hdmiProfilesVerified!==true) throw Error('HDMI restoration pending');

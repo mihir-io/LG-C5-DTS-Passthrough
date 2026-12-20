@@ -101,6 +101,11 @@ h1{font-size:66px;line-height:1.13;font-weight:590;letter-spacing:-2.9px;margin:
 .dialog .badge{margin-bottom:20px}
 .dialog .summary{margin-top:20px}
 .dialog .muted{font-size:24px;color:#bdbcc9;letter-spacing:0}
+.dialog.restore .phase{color:#ff7878;font-size:35px;line-height:1.25;letter-spacing:-.7px;font-weight:650;gap:15px;margin:0 0 14px}
+.dialog.restore .phase .icon{width:39px;height:39px}
+.dialog.restore .status p{min-height:3em;margin:0}
+.dialog.restore .actions{align-items:center;justify-content:space-between;border-top:1px solid var(--line);margin-top:30px;padding-top:30px}
+.dialog.restore .actions .muted{max-width:510px;line-height:1.35}
 .datum{display:grid;grid-template-columns:300px 1fr;align-items:center;gap:18px;min-height:72px;line-height:1.25;padding:12px 0;border-bottom:1px solid var(--line);font-size:26px;font-weight:460}
 .datum span{color:#c0c1cf;font-size:25px;overflow-wrap:anywhere}
 .datum b{font-weight:480;overflow-wrap:anywhere}
