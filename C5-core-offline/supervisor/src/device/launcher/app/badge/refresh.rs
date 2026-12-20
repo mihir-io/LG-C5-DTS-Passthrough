@@ -82,6 +82,65 @@ pub(in crate::device::launcher::app) fn preload_guard() -> Result<()> {
     pause.restore()
 }
 
+// A successful launch can resume a cached process which never reads
+// the overlay. Watch only the private RAM directory, not the whole TV.
+// The writer replaces next.xml atomically. Neither its own writes nor
+// a read of the QML template are evidence that the reader is running.
+struct ReaderWatch(rustix::fd::OwnedFd, i32);
+
+impl ReaderWatch {
+    fn start(dir: &Path) -> Result<Self> {
+        use rustix::fs::inotify::*;
+        let fd = init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK)
+            .map_err(|_| "panel observation unavailable")?;
+        let wd =
+            add_watch(&fd, dir, WatchFlags::ACCESS).map_err(|_| "panel observation unavailable")?;
+        Ok(Self(fd, wd))
+    }
+
+    fn observed(&self) -> Result<bool> {
+        use rustix::fs::inotify::*;
+        let mut buf = [std::mem::MaybeUninit::uninit(); 1024];
+        let mut reader = Reader::new(&self.0, &mut buf);
+        for _ in 0..32 {
+            match reader.next() {
+                Ok(event)
+                    if event.wd() == self.1
+                        && event.events().contains(ReadFlags::ACCESS)
+                        && event
+                            .file_name()
+                            .is_some_and(|s| s.to_bytes() == b"live.xml") =>
+                {
+                    return Ok(true)
+                }
+                Ok(_) => (),
+                Err(rustix::io::Errno::WOULDBLOCK) => return Ok(false),
+                Err(_) => return Err("panel observation unavailable"),
+            }
+        }
+        Err("panel observation unavailable")
+    }
+}
+
+fn launch_and_confirm(id: &str) -> Result<()> {
+    check(foreground()? == "manager", "open the audio app")?;
+    let port = id
+        .strip_prefix("com.webos.app.hdmi")
+        .ok_or("unknown input")?;
+    let watch = ReaderWatch::start(Path::new(DIR))?;
+    luna("input", json!({"id":id}))?;
+    let end = now() + 4_500_000;
+    let mut read = false;
+    loop {
+        read |= watch.observed()?;
+        if read && foreground().is_ok_and(|s| s == port) {
+            return ours();
+        }
+        check(now() < end, "HDMI reader not confirmed")?;
+        sleep(150);
+    }
+}
+
 fn fresh_launch(id: &str) -> Result<()> {
     if Path::new(MARKER)
         .symlink_metadata()
@@ -91,8 +150,7 @@ fn fresh_launch(id: &str) -> Result<()> {
             !disk(Path::new(SAVED).try_exists())?,
             "preload pause in progress",
         )?;
-        luna("input", json!({"id":id}))?;
-        return Ok(());
+        return launch_and_confirm(id);
     }
     let mut child = Command::new(disk(std::env::current_exe())?)
         .args(["--c5-app", "guard-preload"])
@@ -110,16 +168,7 @@ fn fresh_launch(id: &str) -> Result<()> {
             events.recv_timeout(Duration::from_secs(6)).as_deref() == Ok("paused"),
             "preload not paused",
         )?;
-        let reply = luna("input", json!({"id":id}));
-        if reply.is_ok() {
-            for _ in 0..8 {
-                sleep(200);
-                if foreground().is_ok_and(|s| id.ends_with(&s) && s.len() == 1) {
-                    break;
-                }
-            }
-        }
-        reply.map(drop)
+        launch_and_confirm(id)
     })();
     drop(child.stdin.take());
     check(
@@ -171,7 +220,27 @@ pub(in crate::device::launcher::app) fn open_input(port: &str) -> Result<Value> 
         check(foreground()? == "manager", "open the audio app")
     };
     let id = input_id(port, &luna("info", json!({}))?["arcHDMIPort"])?;
+    // A request immediately after Enable can precede overlay setup.
+    // Do not close anything until the listener or resident owner and
+    // panel are both present. Leaving the manager cancels the request.
+    let deadline = now() + 8_000_000;
+    loop {
+        check(foreground()? == "manager", "open the audio app")?;
+        let phase = status(store_for(&l.root, &app)?)?;
+        match phase["state"].as_str() {
+            Some("waiting" | "loaded") if valid_dir().is_ok() => break,
+            Some("armed" | "waiting" | "starting_or_releasing" | "loaded") if now() < deadline => {
+                sleep(240)
+            }
+            Some("waiting" | "loaded") => return Err("panel not attached"),
+            _ => return Err("DTS is not ready"),
+        }
+    }
     eligible()?;
+    check(
+        input_id(port, &luna("info", json!({}))?["arcHDMIPort"])? == id,
+        "check HDMI return port",
+    )?;
     if running(&id)? {
         check(foreground()? == "manager", "open the audio app")?;
         luna("close-input", json!({"id":id}))?;
@@ -184,13 +253,52 @@ pub(in crate::device::launcher::app) fn open_input(port: &str) -> Result<Value> 
         check(!running(&id)?, "HDMI app still open")?;
     }
     eligible()?;
+    check(
+        input_id(port, &luna("info", json!({}))?["arcHDMIPort"])? == id,
+        "check HDMI return port",
+    )?;
     fresh_launch(&id)?;
-    Ok(json!({"requested":true}))
+    Ok(json!({"requested":true,"readerObserved":true}))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn panel_acknowledgement_requires_a_real_read_after_the_watch_starts() {
+        let dir = std::env::temp_dir().join(format!("reader-{}-{}", std::process::id(), now()));
+        fs::create_dir(&dir).unwrap();
+        let mut writer = Writer::default();
+        writer.publish(&dir, None, 0).unwrap();
+        let live = dir.join("live.xml");
+        fs::read(&live).unwrap();
+        let watch = ReaderWatch::start(&dir).unwrap();
+        let view = dir.join("Detail.qml");
+        fs::write(&view, b"template").unwrap();
+        fs::read(&view).unwrap();
+        writer
+            .publish(
+                &dir,
+                Some(evidence::Reading {
+                    socket: 1,
+                    mode: "DTS_HD",
+                }),
+                42,
+            )
+            .unwrap();
+        assert!(!watch.observed().unwrap());
+        fs::read(&live).unwrap();
+        assert!(watch.observed().unwrap());
+        assert!(!watch.observed().unwrap());
+        writer.publish(&dir, None, 44).unwrap();
+        assert!(!watch.observed().unwrap());
+        fs::read(&live).unwrap();
+        assert!(watch.observed().unwrap());
+        fs::remove_file(view).unwrap();
+        fs::remove_file(live).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
     #[test]
     fn exclude_unknown_or_return_ports() {
         for p in 1..=4 {

@@ -23,8 +23,11 @@ function audit(name,bytes) {
   assert(!/mihir/i.test(name),'unexpected name in path');
   if(name===app+'/app.js'){
     const source=bytes.toString('utf8');
-    // ares-package minifies JavaScript, renames functions and inlines version.
-    const credit='DTS Passthrough  ·  '+meta.version+'  ·  @mihir-io';
+    // The minifier can keep a version constant instead of inlining it.
+    const literal='DTS Passthrough  ·  '+meta.version+'  ·  @mihir-io';
+    const indirect=source.match(/DTS Passthrough  ·  ["']\+([a-zA-Z_$][\w$]*)\+["']  ·  @mihir-io/);
+    if(indirect) assert(['"',"'"].some(q=>source.includes(indirect[1]+'='+q+meta.version+q)));
+    const credit=indirect?indirect[0]:literal;
     const start=source.indexOf(credit);
     assert(start>=0 && /case["']credits["']:.*Software credits/.test(source.slice(Math.max(0,start-95),start)));
     bytes=Buffer.from(source.replace(credit,''));

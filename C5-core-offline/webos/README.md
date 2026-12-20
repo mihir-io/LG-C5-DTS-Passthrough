@@ -1,6 +1,6 @@
 # DTS Passthrough for webOS
 
-Version 0.1.9 is an experimental control app for **LG OLED77C5PUA, webOS 25, firmware 33.31.69**. Read the [0.1.8 prerelease requirements and removal steps](https://github.com/mihir-io/LG-C5-DTS-Passthrough/releases/tag/v0.1.8) before installing. This package requires a verified eARC path for automatic startup. It supports DTS core and DTS-HD Master Audio from external HDMI sources. Earlier lab tests passed DTS core over ARC and Optical. This build includes [HDMI badge support](../badges/README.md) for DTS and DTS-HD. See the [controller checks and recovery contract](../supervisor/MANAGEMENT.md).
+Version 0.1.10 is an experimental control app for **LG OLED77C5PUA, webOS 25, firmware 33.31.69**. Read the [0.1.8 prerelease requirements and removal steps](https://github.com/mihir-io/LG-C5-DTS-Passthrough/releases/tag/v0.1.8) before installing. This package requires a verified eARC path for automatic startup. It supports DTS core and DTS-HD Master Audio from external HDMI sources. Earlier lab tests passed DTS core over ARC and Optical. This build includes [HDMI badge support](../badges/README.md) for DTS and DTS-HD. See the [controller checks and recovery contract](../supervisor/MANAGEMENT.md).
 
 ## Moving from 0.1.7
 
@@ -17,14 +17,14 @@ Installing the IPK puts the web app, its native service and two inactive payload
 | Install | Saves the original HDMI model setting in a receipt, places a disabled supervisor and driver under the Homebrew data directory and adds the guarded startup entry. |
 | Startup → At power on | The default. After enablement, load when the HDMI audio path is ready. |
 | Startup → First DTS stream | Wait for the first eligible DTS stream. Initial audio may be delayed. The driver then remains available for later tracks in that session. |
-| Enable DTS | Saves the selected policy, requests `TrueHD+dts` and permits startup. A request can be pending while the driver waits for a usable route. |
+| Enable DTS | Saves the selected policy, requests `TrueHD+dts` and permits startup. A request can be pending while the driver waits for a usable route. Optional HDMI badge setup reopens the selected source and checks that the panel read the badge data. |
 | Disable DTS | Requests safe release, restores the value saved at installation and verifies the four HDMI profiles. The files and receipt remain for later use. |
 | Manage → Refresh HDMI badges | While loaded or listening, reopen one selected HDMI input to replace a cached panel. May briefly interrupt picture and sound. The return port is excluded. |
 | Manage → Restore TV and uninstall | Restores the saved value even if that field changed again. Checks all four HDMI profiles before removing verified audio files and the startup entry. Remove the app package last. |
 
 Use the directional pad and OK, or point and click. Back dismisses a dialog before leaving its page. If release is pending, stop playback and let the app retry. On an error, keep the receipt and review the status. If the app was already deleted, reinstall a matching package and use **Manage** to restore the TV. The app queries the installation record before considering new setup. There is no verified automatic teardown callback from the package manager.
 
-If **Waiting for driver release** appears after you stop playback, keep the app open while the supervisor checks the decoders. The app can recognize a stopped decoder even while a source continues sending PCM. If HDMI verification fails, check the source and eARC connections, then retry from Manage. The app keeps the receipt until it can verify cleanup. See [0.1.9 cleanup](../supervisor/MANAGEMENT.md#version-019-cleanup) for details.
+If **Waiting for driver release** appears after you stop playback, keep the app open while the supervisor checks the decoders. The app can recognize a stopped decoder even while a source continues sending PCM. If HDMI verification fails, check the source and eARC connections, then retry from Manage. The app keeps the receipt until it can verify cleanup. See [manager release checks](../supervisor/MANAGEMENT.md#version-0110-manager-release) for details.
 
 ## How requests reach the controller
 
@@ -91,5 +91,6 @@ The package build checks the input pair, exercises service dispatch, builds the 
 - **Version 0.1.3 limitation.** A saved setting can change before LG refreshes the active HDMI profiles. During cleanup the source still saw DTS after removal. When Sound Out changed to TV Speaker during the eARC refresh, the app rejected a stale request and an independent test guard restored HDMI and eARC. All four HDMI profiles then matched the originals. See [observations and limits](../supervisor/MANAGEMENT.md#activation-through-the-app-on-the-c5).
 - **Version 0.1.7, firmware 33.31.69.** The C5 passed DTS core and DTS-HD MA over eARC in both playback orders. The app refreshed stale input profiles, released its driver and restored `TrueHD` and all four original HDMI profiles before removal. See the [test details](../supervisor/MANAGEMENT.md#version-017-hardware-checks).
 - **Version 0.1.8, offline.** The release build checked the application and service IDs, package metadata and all 24 payload files. The packaged interface covered badge refresh, cancel, failure and audio return port exclusion. Both Rust builds reproduced the previous release’s 2,249 recorded decisions and 34 fault rejections. See [badge tests and limits](../badges/README.md#tests-and-limits).
-- **Version 0.1.9.** Verified the package installation on the C5 and tested the stopped PCM and stale EDID fixes offline. A complete on-TV removal cycle is still pending. See [validation](../supervisor/MANAGEMENT.md#version-019-validation).
-- **Still to test on this release** — live registration and access under the new ID, the standalone badges and manual refresh on webOS, removal of the control IPK followed by a reinstall, a cold boot and extended standby.
+- **Version 0.1.9.** Verified the package installation on the C5 and tested the stopped PCM and stale EDID fixes offline. The live run then exposed a second stopped audio state that required leaving the app to finish removal. See [validation](../supervisor/MANAGEMENT.md#version-019-validation).
+- **Version 0.1.10.** See [C5 test results and limits](../supervisor/MANAGEMENT.md#version-0110-manager-release). The panel now confirms that it read the supplied data during a refresh.
+- **Still to test on this release** — cold boot and extended standby with the packaged badge reader.

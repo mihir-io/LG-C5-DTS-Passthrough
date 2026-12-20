@@ -216,4 +216,42 @@ The test IPK SHA-256 is `7a41ff084b8ade1bc4abb60e9cdd4cdb2102359e46272fd06d0b3e3
 
 The original HDMI 1 audio block was restored with LG's input service before installing the new IPK. HDMI 2 through 4 already matched the originals. A private replay using the four exact restored captures reproduced the stale HDMI 1 digest, rejected the stale set and rebuilt the original input byte for byte. Synthetic cases cover all return ports, every combination of stale inputs, a previously cleared activation, a failed read and a failed verification. The release tests include the measured stopped PCM graph and changes that must block a quiet release.
 
-The builder passed 206 native and 204 emulated ARMv7 tests plus seven example tests on each architecture. Both builds reproduced the previous 2,249 decisions and 34 fault rejections. The packaged UI passed 296 assertions. LG registered version 0.1.9 on the C5. All 24 package files matched the manifest, all four EDIDs still matched the original captures and the model remained `TrueHD`. The driver, managed launcher and startup entry were absent. This verified control package installation. A live enable, disable and uninstall cycle on this version remains to be tested.
+The builder passed 206 native and 204 emulated ARMv7 tests plus seven example tests on each architecture. Both builds reproduced the previous 2,249 decisions and 34 fault rejections. The packaged UI passed 296 assertions. LG registered version 0.1.9 on the C5. All 24 package files matched the manifest, all four EDIDs still matched the original captures and the model remained `TrueHD`. The driver, managed launcher and startup entry were absent. A later live trial exposed the additional release case described below.
+
+### Version 0.1.10 manager release
+
+LG keeps separate state for the incoming HDMI signal, decoder slots and outgoing audio. Opening the management app can stop the decoders while the HDMI signal still reports a format. Waiting for the source to stop transmitting then leaves the app stuck. Version 0.1.10 also checks whether the audio path is already detached.
+
+| Observation with the manager open | Required evidence |
+| --- | --- |
+| Last request alternates between an encoded label and no audio | Match the requested format in the source decoder. The link must still receive audio and video InfoFrames. |
+| Previous 48 or 192 kHz PCM clock remains visible when a source closes | Require advancing video, a nonzero but stationary audio InfoFrame count and unchanged clock and format counters. A transition between live and stationary audio restarts the observation. |
+| Live 48 kHz stereo PCM after switching inputs | Distinguish the unique stopped PCM slot from a previous input with an empty source. The old slot may retain a stereo PCM request. Its source rate and bitrate must both be zero when its current and source formats are unknown. |
+| Switching back with 192 kHz left on the selected input | Check both decoders. A stopped 48 kHz PCM slot can still belong to the previous input. Check that slot's exact PCM telemetry, then require a matching request and a drained source on the selected link. |
+
+These cases require the management app in the foreground, the same existing driver owner and two distinct stopped, muted HDMI slots. The optical path must be closed and the PCM return path must report zero channels and no new underflow. The supervisor checks both decoder rows twice per sample and compares successive samples, driver counters and profiles for at least 2.1 seconds. A running decoder, ambiguous stereo slots, changed driver identity or DSP reset prevents release. The earlier check for the two-channel empty PCM FIFO remains separate. These rules only authorize release. They cannot authorize loading the driver.
+
+During the trials, the controller refused to finish removal when the model setting had returned to `TrueHD` but two inputs still advertised DTS. Returning to the manager allowed it to restore and verify the profiles. The receipt remained available until cleanup succeeded.
+
+#### Validation on the reference C5
+
+The live checks kept the management app in the foreground while sending the same commands to its installed Rust controller over SSH. They included the actual TV driver, status reads, EDID readback and rendering of the HDMI detail panel. They did not automate the remote-control click path or Homebrew consent. The browser suite covers the UI actions separately.
+
+- A fresh input launch observed the panel reading badge data. The C5's expanded panel showed DTS for core and DTS-HD for the Master Audio sample. The PCM control retained the original label. An older panel can still need setup or refresh.
+- The recorded and hardware checks distinguish a live silent PCM carrier from a closed source with old clock readings. The first builds encountered both kinds of false wait. PCM is a valid input for safe release only when the relevant path checks also pass.
+- Two attempts to enable immediately after installing the managed software returned a launcher state error. The controller restored the original profiles and model. One attempt left a pending receipt until the manager verified restoration. Retrying from the manager succeeded in both cases. The precise cause of the refusal was not isolated.
+
+The builder passed 212 native and 210 emulated ARM tests plus seven example tests on each platform. The packaged UI passed 308 assertions. The C5 ran 37 focused Rust tests in a temporary RAM directory. Test cases for refused actions and corrupted observations only use fixtures.
+
+The SHA-256 of the test IPK is `6a66996014bb5f595cc0504288abfd899f2ed13ea4720894c11bd038c0f99c23`. The installed Rust supervisor is `1575c9ac104139496ee7ece99b4129d74295390212e402c6e4d0e4309c15a625`. The kernel module did not change.
+
+| Policy during the live check | HDMI 3 input sequence | Action while the manager stayed open | Verified result |
+| --- | --- | --- | --- |
+| First DTS stream | DTS core, then DTS-HD MA, then close the source | Disable while the C5 retained a 192 kHz clock and an older stereo PCM slot | Driver absent and four profiles verified after 11.1 s. A separate uninstall removed the audio files. |
+| At power on | PCM, DTS-HD MA, DTS core and PCM | Switch to HDMI 1 with continuous idle 48 kHz PCM, open the manager and request uninstall | Driver, audio files and startup job gone after 11.2 s. The source kept sending PCM. |
+
+Times include polling and profile verification. Neither test switched inputs between the stop request and the verified result. Both restored the original model setting, returned all four HDMI profiles to their starting values, removed the panel overlay and finished with zero DSP resets. The first-stream driver was absent before the first encoded signal. The power-on driver loaded during PCM. These were live policy tests on a running TV, without a power cycle. Both formats used silent samples and the C5 reported eARC passthrough. No receiver listening test was performed.
+
+The installed executable also replayed 19 recordings on the TV. All 2,249 decisions matched the builder output byte for byte. Each of 34 synthetic fault sequences stopped on the expected observation with the expected reason. No faults were introduced into the live audio path.
+
+After these tests LG's package manager removed the control app and service. The app was absent from the registration list and its application, package and service directories were gone. A clean installation of the same IPK matched all 24 manifest hashes. The original model and all four HDMI profiles were intact. The source on HDMI 3 independently read its original EDID. The clean install left the audio software uninstalled, with no managed launcher, loaded driver, startup job or active panel overlay.

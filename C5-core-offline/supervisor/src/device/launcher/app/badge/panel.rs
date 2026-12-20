@@ -3,7 +3,7 @@ use super::*;
 
 const STOCK: &str = "905d59e755969a598e3901271dfa17145ceb3144746f6d15a97884f2e7e910a8";
 pub(super) const EXPECTED: &str =
-    "c988c38ec6556f5b89b335b790954eaae880092345d8e4008d7877f48d02fd8f";
+    "90d1ab09510fe351997adadeebfbb9ddee24f29e828647813b15511805928f68";
 const READER: &str = r#"
     Item {
         id: hdmiFallback
@@ -11,8 +11,11 @@ const READER: &str = r#"
         property string app: systemProperties.appId || ""
         property string pipeline: systemProperties.pipelineId || ""
         property bool panelOpen: isDetailBanner
-        readonly property bool watching: systemProperties.isAppActivated && systemProperties.isMonitorInput
-            && /^com\.webos\.app\.hdmi[1-4]$/.test(app) && pipeline.length > 0
+        // Load the RAM record once on input activation, even on PCM.
+        // Periodic observation still requires a matching, unknown codec.
+        readonly property bool activeInput: systemProperties.isAppActivated
+            && /^com\.webos\.app\.hdmi[1-4]$/.test(app)
+        readonly property bool watching: activeInput && systemProperties.isMonitorInput && pipeline.length > 0
             && (!inputAudio || !inputAudio.audioCodecType || inputAudio.audioCodecType === "AUDIO_CODEC_UNKNOWN")
         readonly property string key: watching ? app + "/" + pipeline : ""
         property double stamp: 0
@@ -58,7 +61,7 @@ const READER: &str = r#"
         onPanelOpenChanged: if (panelOpen) root.inputAudioInfoUpdated()
         XmlListModel {
             id: sample
-            source: hdmiFallback.watching ? "file:///tmp/c5-dts-panel/live.xml" : ""
+            source: hdmiFallback.activeInput ? "file:///tmp/c5-dts-panel/live.xml" : ""
             query: "/audio/reading"
             XmlRole { name: "socket"; query: "@socket/string()" }
             XmlRole { name: "mode"; query: "@mode/string()" }

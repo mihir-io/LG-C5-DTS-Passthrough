@@ -1,10 +1,10 @@
 # HDMI information badges
 
-## Packaged display support in 0.1.8
+## Packaged display support in 0.1.10
 
 LG already has artwork for these formats. On the tested C5, LG reported an unknown badge codec even while the HDMI hardware and eARC path were carrying DTS. The [Rust supervisor](../supervisor/src/device/launcher/app/badge.rs) now supplies the missing display value in both startup modes. The kernel audio module is unchanged.
 
-Expand the HDMI input details while audio is playing. If an old panel has no badge, open **DTS Passthrough → Manage → Refresh HDMI badges**, choose the source and confirm. The app omits the TV's audio return port. The action can briefly interrupt picture and sound. A new input process or reboot can bring back a cached panel. A missing badge alone does not diagnose an audio failure.
+When enabling DTS, choose the source under **Set up HDMI badges**. This step is optional. Expand the HDMI input details while audio is playing. If an old panel has no badge, open **DTS Passthrough → Manage → Refresh HDMI badges**, choose the source and confirm. The app omits the TV's audio return port. The action can briefly interrupt picture and sound. A new input process or reboot can bring back a cached panel. A missing badge alone does not diagnose an audio failure.
 
 | Condition | What the expanded panel shows |
 | --- | --- |
@@ -24,9 +24,11 @@ Expand the HDMI input details while audio is playing. If an old panel has no bad
 
 LG can resume an HDMI app from a saved process without reading the current QML. The [manual refresh](../supervisor/src/device/launcher/app/badge/refresh.rs) requires the management app in front, the current installation, an active or listening session, and the verified overlay. Only the explicitly chosen background HDMI app can be closed. A separate process temporarily moves the empty preload marker in RAM for the launch and restores the same inode on completion, pipe closure or a four-second deadline. A conflicting file is never overwritten. Ordinary playback never closes an app or suspends preloading. No HDMI service restart is used.
 
+Starting in 0.1.10, the panel opens the RAM record when an HDMI input becomes active, even with a native PCM or Dolby label. Repeated polling and fallback rendering still require a missing or unknown native codec. The controller watches for a read of the record during the requested launch and checks which input reached the foreground. A successful launch alone no longer counts as confirmation. A read confirms access to the data. Checking the displayed label still requires a live stream.
+
 ### Tests and limits
 
-The 0.1.8 build was checked offline. Rust and offscreen Qt exercised 105 C5 observations. Additional checks covered all port mappings, both decoder slots, native priority, expired observations, cancellation, return-port rejection, marker restoration and refusal to overwrite a replacement marker. A private Linux mount namespace with a RAM filesystem exercised repeated attach and release, an abandoned mount, recovery and rejection of a changed controller. These tests cannot establish the behavior of the webOS process cache or mount visibility on a live TV. The earlier single-port experiment below remains the hardware evidence.
+The 0.1.8 build was checked offline. Rust and offscreen Qt exercised 105 C5 observations. Additional checks covered all port mappings, both decoder slots, native priority, expired observations, cancellation, return-port rejection, marker restoration and refusal to overwrite a replacement marker. A private Linux mount namespace with a RAM filesystem exercised repeated attach and release, an abandoned mount, recovery and rejection of a changed controller. These tests cannot establish the behavior of the webOS process cache or mount visibility on a live TV. The 0.1.10 hardware check used the packaged reader on the C5. The expanded input panel displayed PCM for the control, DTS for the core signal and DTS-HD for the Master Audio signal after setup. A fresh panel stayed active across changes of format. This test does not establish cache behavior across cold boots.
 
 ## Earlier single-input prototype
 

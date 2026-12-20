@@ -70,6 +70,8 @@ impl Tv {
 enum Feed {
     Idle(u64, [u64; 4]),
     Parked(Link),
+    Drained(Link),
+    DrainedIdle(Link),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -86,17 +88,26 @@ struct Quiet {
 
 impl Quiet {
     fn continues(&self, next: &Self) -> bool {
-        let (Some(Feed::Parked(a)), Some(Feed::Parked(b))) = (self.feed, next.feed) else {
-            return self == next;
+        let (a, b, counter_ok) = match (self.feed, next.feed) {
+            // The two-channel empty PCM FIFO keeps counting. The
+            // zero-channel drained output must have no underflows.
+            (Some(Feed::Parked(a)), Some(Feed::Parked(b))) => {
+                (a, b, next.underflow > self.underflow)
+            }
+            (Some(Feed::Drained(a)), Some(Feed::Drained(b))) => {
+                (a, b, next.underflow == self.underflow)
+            }
+            (Some(Feed::DrainedIdle(a)), Some(Feed::DrainedIdle(b))) => {
+                if a.audio != b.audio || a.generation != b.generation || b.video <= a.video {
+                    return false;
+                }
+                let mut projected = self.clone();
+                projected.feed = next.feed;
+                return projected == *next;
+            }
+            _ => return self == next,
         };
-        // Only the manager's stopped PCM graph can reach this branch.
-        // Its empty ARC FIFO keeps counting, while the HDMI transport
-        // continues. A reset, stalled link or changed graph starts over.
-        if a.generation != b.generation
-            || b.audio <= a.audio
-            || b.video <= a.video
-            || next.underflow <= self.underflow
-        {
+        if a.generation != b.generation || b.audio <= a.audio || b.video <= a.video || !counter_ok {
             return false;
         }
         let mut projected = self.clone();
@@ -211,6 +222,156 @@ fn parked_sample(mut frame: Frame, feed: Link) -> Result<Quiet> {
     })
 }
 
+// A running source can keep its HDMI InfoFrames and old clock after
+// webOS detaches the audio path. Only the foreground manager can retire
+// the existing owner in this state. Either decoder starting vetoes it.
+fn drained_slot(f: &Frame, front: &str, release: bool, id: u64) -> Option<(usize, usize)> {
+    if !release
+        || front != "manager"
+        || id == 0
+        || f.owner != id
+        || f.decoders.len() != 2
+        || !f.output(true)
+        || f.hdmi[0] != "1"
+        || !f.hdmi[4..]
+            .iter()
+            .all(|n| n.parse::<u64>().is_ok_and(|n| n > 0))
+        || !f.hdmi[3].parse::<u64>().is_ok_and(|n| n > 0)
+        || f.outputs.1[4..] != ["PCM", "1", "0", "0"]
+        || f.outputs.2[3..] != ["PCM", "1", "0"]
+        || f.outputs.3[1..] != ["1", "0"]
+    {
+        return None;
+    }
+    // A previous input can leave a stopped 48 kHz PCM slot behind.
+    // Match its clock to the selected input before assigning either role.
+    // The other slot can have zero or two output channels after teardown.
+    let pcm = f
+        .decoders
+        .iter()
+        .position(|d| d[1..] == ["0", "1", "PCM", "2", "1"]);
+    let slot = match pcm {
+        Some(i) if f.hdmi[1..4] == ["1", "PCM", "48000"] => i,
+        Some(i) if f.hdmi[3] != "48000" => {
+            let candidate = &f.decoders[1 - i];
+            if candidate[1..4] != ["0", "1", "UNKNOWN"]
+                || !matches!(candidate[4].as_str(), "0" | "2")
+                || candidate[5] != "1"
+            {
+                return None;
+            }
+            1 - i
+        }
+        Some(_) => return None,
+        None => f
+            .decoders
+            .iter()
+            .position(|d| d[1..] == ["0", "1", "UNKNOWN", "2", "1"])?,
+    };
+    let other = &f.decoders[1 - slot];
+    let socket = |name: &str| {
+        (1..=4).find(|&p| driver_index(p).is_ok_and(|i| name == format!("HDMI_PORT{i}")))
+    };
+    let port = socket(&f.decoders[slot][0])?;
+    let vacant = other[1..] == ["0", "1", "UNKNOWN", "0", "1"];
+    let previous = pcm == Some(1 - slot)
+        || (pcm == Some(slot) && other[1..] == ["0", "1", "UNKNOWN", "2", "1"]);
+    ((vacant || previous) && socket(&other[0])? != port).then_some((slot, port))
+}
+
+// Check live decoder telemetry in addition to Frame's basic slot sample.
+// A requested format alone does not establish what the decoder is doing.
+fn drained_frame(mut f: Frame, slot: usize, rows: [&str; 2]) -> Result<Frame> {
+    use crate::device::audio::fields;
+    let mut requested = String::new();
+    for (i, row) in rows.into_iter().enumerate() {
+        let v = fields(
+            row,
+            "",
+            [
+                "Connect",
+                "Start",
+                "Mute",
+                "CurCodec",
+                "SrcChannel",
+                "Open",
+                "SrcCodec",
+                "SrcBitrate",
+                "SrcSamplingRate",
+                "OutputCodec",
+                "OutputChannel",
+                "UserCodec",
+            ],
+        )?;
+        let pcm = v[3] == "PCM";
+        let source = if pcm {
+            ["PCM", "0", "48000", "PCM"]
+        } else {
+            ["UNKNOWN", "0", "0", "PCM"]
+        };
+        check(
+            v[..6] == f.decoders[i] && v[6..10] == source && v[10] == v[4],
+            "decoder not drained",
+        )?;
+        if i == slot {
+            requested = v[11].clone();
+        } else {
+            // A retained PCM source must match the exact stopped stereo
+            // telemetry above, including its 48 kHz clock. A slot with
+            // unknown source format must have no source clock at all.
+            let expected = if v[4] == "2" { "PCM" } else { "UNKNOWN" };
+            check(v[11] == expected, "secondary decoder requested")?;
+        }
+    }
+    check(
+        matches!(
+            requested.as_str(),
+            "PCM" | "AC3" | "EAC3" | "MAT" | "TRUEHD" | "DTS" | "DTS_HD"
+        ) && ((f.hdmi[1] == "1" && f.hdmi[2] == requested) || f.hdmi[1..3] == ["0", "NO_AUDIO"]),
+        "unconfirmed stopped format",
+    )?;
+    // Only the live AudioData flag and its matching NO_AUDIO label can
+    // oscillate. Preserve request, timing, slot identity, output counters
+    // and every other field in the full release-window comparison.
+    f.hdmi[1] = "drained".into();
+    f.hdmi[2] = requested;
+    f.begin = 0;
+    f.end = 0;
+    f.outputs.0 = 0;
+    Ok(f)
+}
+
+// After HDMI audio closes, LG can retain a valid-looking PCM clock.
+// Distinguish this from a live carrier across the full release window.
+// Both endpoints must independently pass the two-slot drain checks.
+fn drained_transport(input: &[String; 6], a: Link, b: Link, us: u64) -> Result<(Feed, Feed)> {
+    if a.advances(b, us) {
+        return Ok((Feed::Drained(a), Feed::Drained(b)));
+    }
+    check(
+        input[1..3] == ["1", "PCM"]
+            && matches!(input[3].as_str(), "48000" | "192000")
+            && idle_events(a, b, us).is_some(),
+        "drained link changed",
+    )?;
+    Ok((Feed::DrainedIdle(a), Feed::DrainedIdle(b)))
+}
+
+fn drained_sample(f: Frame, slot: usize, feed: Feed) -> Result<Quiet> {
+    let a = text("/proc/lgtv-driver/audio/adec.p0")?;
+    let b = text("/proc/lgtv-driver/audio/adec.p1")?;
+    let frame = drained_frame(f, slot, [&a, &b])?;
+    Ok(Quiet {
+        front: "manager".into(),
+        state: Idle::Silent,
+        underflow: frame.underflow()?,
+        offer: frame.edid.clone(),
+        first: frame.input1.clone(),
+        stopped: Some(Box::new(frame)),
+        feed: Some(feed),
+    })
+}
+
 // The management UI can ask an existing owner to retire. It is never a
 // candidate for insertion or for a PCM route. As on Home, the placeholder
 // port reads the shared decoder graph and EDID only.
@@ -233,6 +394,32 @@ fn quiet_sample(id: u64, release: bool) -> Result<Quiet> {
     let front = foreground()?;
     let (port, hdmi) = quiet_port(&front, release, id)?;
     let mut f = Frame::read(port)?;
+    if let Some((slot, source)) = drained_slot(&f, &front, release, id) {
+        f.edid = edid(source)?;
+        let start = now();
+        let a = Link::read(source)?;
+        let input = f.hdmi.clone();
+        let mut before = drained_sample(f, slot, Feed::Drained(a))?;
+        sleep(95);
+        let b = Link::read(source)?;
+        let (first, last) = drained_transport(&input, a, b, now().saturating_sub(start))?;
+        before.feed = Some(first);
+        let frame = Frame::read(source)?;
+        check(
+            drained_slot(&frame, &front, release, id) == Some((slot, source))
+                && (!matches!(last, Feed::DrainedIdle(_)) || frame.hdmi == input),
+            "drained path changed",
+        )?;
+        let after = drained_sample(frame, slot, last)?;
+        check(
+            before.continues(&after)
+                && foreground()? == front
+                && owner()? == id
+                && number("/sys/module/aud/parameters/aud_dsp_reset_count")? == 0,
+            "drained output changed",
+        )?;
+        return Ok(after);
+    }
     if let Some(source) = parked_pcm_port(&f, &front, release, id) {
         f.edid = edid(source)?;
         let start = now();

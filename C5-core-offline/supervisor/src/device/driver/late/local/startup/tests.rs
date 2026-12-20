@@ -409,3 +409,296 @@ fn only_empty_pcm_fifo_progresses_during_a_stable_release() {
     changed.underflow += 1;
     assert!(!ordinary.continues(&changed));
 }
+
+fn drained_fixture() -> (Frame, [String; 2]) {
+    let mut f = parked_manager_frame();
+    f.decoders[0][3] = "UNKNOWN".into();
+    f.hdmi = ["1", "1", "EAC3", "768000", "23296", "140625"].map(str::to_owned);
+    f.outputs.2 = ["1", "1", "0", "PCM", "1", "0"].map(str::to_owned);
+    f.outputs.3 = ["On", "1", "0"].map(str::to_owned);
+    f.arc_fields = json!({"Underflow":"108204"});
+    let rows = std::array::from_fn(|i| {
+        format!("Connect={}\nStart=0\nMute=1\nCurCodec=UNKNOWN\nSrcChannel={}\nOpen=1\nSrcCodec=UNKNOWN\nSrcBitrate=0\nSrcSamplingRate=0\nOutputCodec=PCM\nOutputChannel={}\nUserCodec={}\n",
+        f.decoders[i][0],f.decoders[i][4],f.decoders[i][4],if i==0 {"EAC3"} else {"UNKNOWN"})
+    });
+    (f, rows)
+}
+
+#[test]
+fn manager_retires_the_observed_alternating_earc_graph_only_when_drained() {
+    let (mut f, mut rows) = drained_fixture();
+    for slot in [0, 1] {
+        assert_eq!(drained_slot(&f, "manager", true, 37), Some((slot, 1)));
+        let proof = |frame| drained_frame(frame, slot, [&rows[0], &rows[1]]).unwrap();
+        let first = proof(f.clone());
+        let mut gap = f.clone();
+        gap.hdmi[1] = "0".into();
+        gap.hdmi[2] = "NO_AUDIO".into();
+        assert_eq!(proof(gap), first);
+        for (index, value) in [(3, "192000"), (4, "6144"), (5, "280000")] {
+            let mut changed = f.clone();
+            changed.hdmi[index] = value.into();
+            assert_ne!(proof(changed), first);
+        }
+        rows.swap(0, 1);
+        f.decoders.swap(0, 1);
+    }
+    for (front, release, id) in [
+        ("manager", false, 37),
+        ("manager", true, 0),
+        ("1", true, 37),
+        ("home", true, 37),
+        ("manager", true, 9),
+    ] {
+        assert!(drained_slot(&f, front, release, id).is_none());
+    }
+    for i in 0..2 {
+        for (key, value) in [
+            ("SrcBitrate", "1"),
+            ("SrcSamplingRate", "48000"),
+            ("SrcCodec", "DTS"),
+            ("Start", "1"),
+            ("Mute", "0"),
+            ("OutputCodec", "DTS"),
+            ("OutputChannel", "8"),
+            ("Open", "0"),
+            ("UserCodec", "DTS"),
+        ] {
+            let mut r = rows.clone();
+            r[i] = r[i]
+                .lines()
+                .map(|line| {
+                    if line.starts_with(&format!("{key}=")) {
+                        format!("{key}={value}")
+                    } else {
+                        line.to_owned()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(drained_frame(f.clone(), 0, [&r[0], &r[1]]).is_err());
+        }
+        for (k, v) in [(1, "1"), (2, "0"), (3, "EAC3"), (5, "0")] {
+            let mut g = f.clone();
+            g.decoders[i][k] = v.into();
+            assert!(drained_slot(&g, "manager", true, 37).is_none());
+        }
+    }
+    for (k, v) in [(3, "Pass-Through"), (4, "5"), (5, "2")] {
+        let mut g = f.clone();
+        g.outputs.2[k] = v.into();
+        assert!(drained_slot(&g, "manager", true, 37).is_none());
+    }
+}
+
+#[test]
+fn drained_release_restarts_on_boundary_activity() {
+    let (f, rows) = drained_fixture();
+    let a = Link {
+        audio: 145547,
+        video: 145551,
+        generation: [473, 157, 0, 165],
+    };
+    let b = Link {
+        audio: 145574,
+        video: 145578,
+        ..a
+    };
+    let mut sample = parked_sample(f.clone(), a).unwrap();
+    sample.stopped = Some(Box::new(drained_frame(f, 0, [&rows[0], &rows[1]]).unwrap()));
+    sample.feed = Some(Feed::Drained(a));
+    let mut next = sample.clone();
+    next.feed = Some(Feed::Drained(b));
+    assert!(sample.continues(&next));
+    next.underflow += 1;
+    assert!(!sample.continues(&next));
+    next.underflow -= 1;
+    next.feed = Some(Feed::Drained(Link {
+        generation: [9; 4],
+        ..b
+    }));
+    assert!(!sample.continues(&next));
+    next.feed = Some(Feed::Parked(b));
+    assert!(!sample.continues(&next));
+}
+
+#[test]
+fn manager_retained_pcm_needs_a_live_video_link_and_no_new_audio_infoframes() {
+    let (mut f, mut rows) = drained_fixture();
+    f.hdmi = ["1", "1", "PCM", "192000", "20736", "468750"].map(str::to_owned);
+    rows[0] = rows[0].replace("UserCodec=EAC3", "UserCodec=PCM");
+    assert_eq!(drained_slot(&f, "manager", true, 37), Some((0, 1)));
+    let a = Link {
+        audio: 16398,
+        video: 135769,
+        generation: [6, 27, 0, 46],
+    };
+    let b = Link { video: 135834, ..a };
+    let (first, last) = drained_transport(&f.hdmi, a, b, 450_000).unwrap();
+    let mut sample = parked_sample(f.clone(), a).unwrap();
+    sample.stopped = Some(Box::new(
+        drained_frame(f.clone(), 0, [&rows[0], &rows[1]]).unwrap(),
+    ));
+    sample.feed = Some(first);
+    let mut next = sample.clone();
+    next.feed = Some(last);
+    assert!(sample.continues(&next));
+    next.underflow += 1;
+    assert!(!sample.continues(&next));
+    next.underflow -= 1;
+    for changed in [
+        a,
+        Link { audio: 16400, ..b },
+        Link {
+            generation: [7, 27, 0, 46],
+            ..b
+        },
+    ] {
+        next.feed = Some(Feed::DrainedIdle(changed));
+        assert!(!sample.continues(&next));
+    }
+    let live = Link {
+        audio: a.audio + 65,
+        ..b
+    };
+    next.feed = Some(drained_transport(&f.hdmi, a, live, 450_000).unwrap().1);
+    assert!(!sample.continues(&next));
+    for changed in [
+        a,
+        Link { audio: 0, ..b },
+        Link {
+            generation: [7, 27, 0, 46],
+            ..b
+        },
+    ] {
+        assert!(drained_transport(&f.hdmi, a, changed, 450_000).is_err());
+    }
+    for (idx, value) in [(2, "DTS_HD"), (1, "0"), (3, "768000")] {
+        let mut hdmi = f.hdmi.clone();
+        hdmi[idx] = value.into();
+        assert!(drained_transport(&hdmi, a, b, 450_000).is_err());
+    }
+}
+
+#[test]
+fn drained_stereo_after_input_change_requires_one_unique_parked_pcm_decoder() {
+    let (mut f, mut rows) = drained_fixture();
+    f.hdmi = parked_manager_frame().hdmi;
+    f.decoders[0][3] = "PCM".into();
+    f.decoders[1][4] = "2".into();
+    rows[0] = rows[0]
+        .replace("UserCodec=EAC3", "UserCodec=PCM")
+        .replace("CurCodec=UNKNOWN", "CurCodec=PCM")
+        .replace("SrcCodec=UNKNOWN", "SrcCodec=PCM")
+        .replace("SrcSamplingRate=0", "SrcSamplingRate=48000");
+    rows[1] = rows[1]
+        .replace("Channel=0", "Channel=2")
+        .replace("UserCodec=UNKNOWN", "UserCodec=PCM");
+    let slot = |f: &Frame| drained_slot(f, "manager", true, 37);
+    for i in [0, 1] {
+        assert_eq!(slot(&f), Some((i, 1)));
+        assert!(drained_frame(f.clone(), i, [&rows[0], &rows[1]]).is_ok());
+        for j in [i, 1 - i] {
+            for (key, value) in [
+                ("Start", "1"),
+                ("Mute", "0"),
+                ("SrcBitrate", "1"),
+                ("SrcCodec", "DTS"),
+                ("OutputChannel", "6"),
+                ("SrcSamplingRate", "96000"),
+                ("UserCodec", "EAC3"),
+            ] {
+                let mut r = rows.clone();
+                r[j] = r[j]
+                    .lines()
+                    .map(|l| {
+                        if l.starts_with(&format!("{key}=")) {
+                            format!("{key}={value}")
+                        } else {
+                            l.to_owned()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                assert!(drained_frame(f.clone(), i, [&r[0], &r[1]]).is_err());
+            }
+            for (k, v) in [(1, "1"), (2, "0"), (3, "DTS_HD"), (4, "6"), (5, "0")] {
+                let mut g = f.clone();
+                g.decoders[j][k] = v.into();
+                assert!(slot(&g).is_none());
+            }
+        }
+        // A different input rate selects the stopped non-PCM slot.
+        // A changed label alone cannot disambiguate equal clocks.
+        for (index, value) in [(3, "0"), (2, "DTS"), (1, "0")] {
+            let mut g = f.clone();
+            g.hdmi[index] = value.into();
+            assert!(slot(&g).is_none());
+        }
+        for codec in ["PCM", "UNKNOWN"] {
+            let mut g = f.clone();
+            g.decoders[0][3] = codec.into();
+            g.decoders[1][3] = codec.into();
+            assert!(slot(&g).is_none());
+        }
+        f.decoders.swap(0, 1);
+        rows.swap(0, 1);
+    }
+    for source in 1..=4 {
+        for previous in 1..=4 {
+            f.decoders[0][0] = format!("HDMI_PORT{}", 4 - source);
+            f.decoders[1][0] = format!("HDMI_PORT{}", 4 - previous);
+            assert_eq!(slot(&f), (source != previous).then_some((0, source)));
+        }
+    }
+}
+
+#[test]
+fn manager_stale_hd_clock_does_not_select_the_prior_pcm_input() {
+    let (mut f, mut rows) = drained_fixture();
+    f.hdmi = ["1", "1", "PCM", "192000", "20736", "468751"].map(str::to_owned);
+    f.decoders[0][4] = "0".into();
+    rows[0] = rows[0]
+        .replace("Channel=2", "Channel=0")
+        .replace("UserCodec=EAC3", "UserCodec=PCM");
+    f.decoders[1][3] = "PCM".into();
+    f.decoders[1][4] = "2".into();
+    rows[1] = rows[1]
+        .replace("Channel=0", "Channel=2")
+        .replace("UserCodec=UNKNOWN", "UserCodec=PCM")
+        .replace("CurCodec=UNKNOWN", "CurCodec=PCM")
+        .replace("SrcCodec=UNKNOWN", "SrcCodec=PCM")
+        .replace("SrcSamplingRate=0", "SrcSamplingRate=48000");
+    let slot = |f: &Frame| drained_slot(f, "manager", true, 37);
+    for i in [0, 1] {
+        assert_eq!(slot(&f), Some((i, 1)));
+        assert!(drained_frame(f.clone(), i, [&rows[0], &rows[1]]).is_ok());
+        for (from, to) in [
+            ("SrcSamplingRate=48000", "SrcSamplingRate=192000"),
+            ("SrcCodec=PCM", "SrcCodec=DTS"),
+            ("UserCodec=PCM", "UserCodec=EAC3"),
+            ("SrcBitrate=0", "SrcBitrate=1000"),
+        ] {
+            let mut r = rows.clone();
+            r[1 - i] = r[1 - i].replace(from, to);
+            assert!(drained_frame(f.clone(), i, [&r[0], &r[1]]).is_err());
+        }
+        for j in [i, 1 - i] {
+            for (k, v) in [(1, "1"), (2, "0"), (3, "DTS"), (4, "6"), (5, "0")] {
+                let mut g = f.clone();
+                g.decoders[j][k] = v.into();
+                assert!(slot(&g).is_none());
+            }
+        }
+        let mut g = f.clone();
+        g.decoders[1 - i][0] = g.decoders[i][0].clone();
+        assert!(slot(&g).is_none());
+        g = f.clone();
+        g.decoders[i][4] = "2".into();
+        assert_eq!(slot(&g), Some((i, 1)));
+        g.decoders[i][3] = "PCM".into();
+        assert!(slot(&g).is_none());
+        f.decoders.swap(0, 1);
+        rows.swap(0, 1);
+    }
+}
