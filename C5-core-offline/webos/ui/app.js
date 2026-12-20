@@ -4,7 +4,7 @@
   const app=$('app'), modal=$('modal'), live=$('live');
   const labels={overview:'Overview',startup:'Startup',diagnostics:'Diagnostics',manage:'Manage',about:'About'};
   const modes={powerOn:'At power on',firstStream:'First DTS stream'};
-  const version='0.1.11';
+  const version='0.1.12';
   const formats='Pass DTS core over eARC, ARC or Optical.\nDTS-HD Master Audio requires eARC.';
   const escape=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const safeMode=mode=>mode==='first-stream'?'firstStream':'powerOn';
@@ -182,6 +182,7 @@
     'HDMI restoration pending':'The TV could not confirm all four HDMI profiles. Keep this app installed. Check the HDMI and eARC connections, then retry with playback stopped.',
     'driver still present':'The driver is still in use. Stop playback and retry.',
     'Busy':'The TV is still finishing an operation. Wait a moment and refresh status.',
+    'installer busy or different filesystem':'The installer may be busy. Wait for other operations to finish and refresh. If this continues, check the installation in Diagnostics.',
     'No reply':'The service did not reply in time. Check the current status before trying again.',
     'No webOS service bus':'Open the installed app on a supported webOS TV.',
     'Request denied':'The service could not verify which app made the request.',
@@ -252,10 +253,27 @@
     catch(e){info('Couldn’t read the TV',txt(human(e.message)));}
     finally {s.pending=false;}
   }
-  function showError(e) {
+  function showError(e,statusOnly=false) {
     clearTimeout(quietTimer);
-    dialog('Couldn’t finish',txt(human(e.message))+txt('Refresh the status before making another change.'),
+    dialog(statusOnly?'Couldn’t confirm status':'Couldn’t finish',
+      statusOnly?txt('The service accepted the request. Refresh to check the current state without repeating the action.'):
+        txt(human(e.message))+txt('Refresh the status before making another change.'),
       [['Close',dismiss],['Refresh',()=>{dismiss();refresh(true);}]]);
+  }
+  async function verifyChange() {
+    // The grant or change has already succeeded. Another controller may
+    // briefly own the installation lock. Retry only the read-only check.
+    for(let attempt=0;attempt<2;attempt++) {
+      try { await readState();return true; }
+      catch(e) {
+        if(attempt===0) continue;
+        s.page=s.root?'inconsistent':'fault';
+        s.reason=e.message;
+        render();
+        showError(e,true);
+      }
+    }
+    return false;
   }
   async function change(method,nextMode) {
     if(s.pending) return;
@@ -292,7 +310,7 @@
         }
       }
       if(method==='verboseOn'||method==='verboseOff'||method==='verboseClear') s.trace=await TV.request('verboseShow');
-      await readState();
+      if(!await verifyChange()) return;
       render();
       if(method==='uninstall') {
         if(installed()||s.page==='inconsistent') throw Error('Incomplete');

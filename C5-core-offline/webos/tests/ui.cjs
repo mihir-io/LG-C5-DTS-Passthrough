@@ -171,6 +171,31 @@ const qt=k=>'[data-key="'+k+'"]';
     await click('permission');await title('Allow TV access?');await click('option1');await idle();
     await heading('Ready to install');eq((await calls()).includes('install'),false);
     console.log('Prior installation, quiet retry, restore failure and access consent passed');
+    for(const failures of [1,2]) {
+      await start({root:false,state:'waiting',mode:'power-on',afterMethod:'elevateService',statusFailures:failures});
+      await click('permission');await title('Allow TV access?');await click('option1');
+      if(failures===2) {
+        await title('Couldn’t confirm status');await checkLayout();
+        eq((await page.locator('.dialog').innerText()).includes('without repeating the action'),true);
+        await click('option1');
+      }
+      await idle();await heading('DTS is enabled');
+      eq(await page.locator('.hero .badge').innerText(),'Waiting for HDMI');
+      eq((await calls()).filter(c=>c==='elevateService').length,1);
+      eq((await calls()).filter(c=>['powerOn','firstStream','install','disable','uninstall','prepareBadges'].includes(c)),[]);
+    }
+    for(const mode of ['firstStream','powerOn']) {
+      await start({state:'disabled',armFirst:true,afterMethod:mode,statusFailures:1});
+      await click('nav-startup');await click(mode);await click('nav-overview');
+      await click('enable');await title('Enable DTS?');await click('option1');await idle();await heading('DTS is enabled');
+      eq((await calls()).filter(c=>[mode,'prepareBadges','disable'].includes(c)),[mode,'prepareBadges']);
+      eq(await page.evaluate(()=>fixture.statusFailures),0);
+    }
+    await start({state:'disabled',fail:'powerOn',reason:'installer busy or different filesystem'});
+    await click('enable');await title('Enable DTS?');await click('option1');await title('Couldn’t finish');
+    eq((await page.locator('.dialog').innerText()).includes('installer may be busy'),true);
+    eq((await calls()).filter(c=>['powerOn','prepareBadges'].includes(c)),['powerOn']);
+    console.log('Transient and persistent verification errors, single grant, single activation and explicit refusal passed');
     await start({blocked:true});await heading('Setup unavailable');
     eq(await page.locator(qt('install')).count(),0);
     await click('nav-diagnostics');await click('trace');await title('Start verbose logging?');

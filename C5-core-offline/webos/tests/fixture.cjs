@@ -44,6 +44,10 @@ function mock(init) {
     if(uri===hbc && body.id==='org.c5dts.passthrough.service') { store.root=true;return {}; }
     if(!uri.startsWith(app)||JSON.stringify(body)!=='{}') throw Error('unexpected service call');
     const method=uri.slice(app.length);
+    if(method==='status' && store.statusFailures>0 && store.requested.includes(store.afterMethod)) {
+      store.statusFailures--;
+      return {data:{ok:false,reason:'installer busy or different filesystem'}};
+    }
     if(store.fail===method) return {data:{ok:false,reason:store.reason||'model restoration not confirmed'}};
     if(method==='prepareBadges') {
       if(store.state==='armed') store.state=store.mode==='power-on'?'loaded':'waiting';

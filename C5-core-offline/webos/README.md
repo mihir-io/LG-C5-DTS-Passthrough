@@ -1,6 +1,6 @@
 # DTS Passthrough for webOS
 
-Version 0.1.11 is an experimental control app for **LG OLED77C5PUA, webOS 25, firmware 33.31.69**. Read the [0.1.8 prerelease requirements and removal steps](https://github.com/mihir-io/LG-C5-DTS-Passthrough/releases/tag/v0.1.8) before installing. This package requires a verified eARC path for automatic startup. It supports DTS core and DTS-HD Master Audio from external HDMI sources. Earlier lab tests passed DTS core over ARC and Optical. This build includes [HDMI badge support](../badges/README.md) for DTS and DTS-HD. See the [controller checks and recovery contract](../supervisor/MANAGEMENT.md).
+Version 0.1.12 is an experimental control app for **LG OLED77C5PUA, webOS 25, firmware 33.31.69**. Read the [0.1.8 prerelease requirements and removal steps](https://github.com/mihir-io/LG-C5-DTS-Passthrough/releases/tag/v0.1.8) before installing. This package requires a verified eARC path for automatic startup. It supports DTS core and DTS-HD Master Audio from external HDMI sources. Earlier lab tests passed DTS core over ARC and Optical. This build includes [HDMI badge support](../badges/README.md) for DTS and DTS-HD. See the [controller checks and recovery contract](../supervisor/MANAGEMENT.md).
 
 ## Moving from 0.1.7
 
@@ -8,7 +8,7 @@ The new webOS ID is `org.c5dts.passthrough` and its local service is `org.c5dts.
 
 ## What changes on the TV
 
-Installing the IPK puts the web app, its native service and two inactive payload files on the TV. Opening it starts a local permission check. The included module does not load on app launch. This build requires a compatible Homebrew Channel installation for administration. The C5 started the replacement service without administrator access after a package update. Review the prompt again if webOS asks for permission.
+Installing the IPK puts the web app, its native service and two inactive payload files on the TV. Opening it starts a local permission check. The included module does not load on app launch. This build requires a compatible Homebrew Channel installation for administration. The C5 started the replacement service without administrator access after a package update. Review the prompt again if webOS asks for permission. After a successful request the app verifies the TV state. If that read fails it checks once more without repeating the action. If both checks fail, choose **Refresh** to read the current status.
 
 | Screen or action | Result |
 | --- | --- |
@@ -94,4 +94,5 @@ The package build checks the input pair, exercises service dispatch, builds the 
 - **Version 0.1.9.** Verified the package installation on the C5 and tested the stopped PCM and stale EDID fixes offline. The live run then exposed a second stopped audio state that required leaving the app to finish removal. See [validation](../supervisor/MANAGEMENT.md#version-019-validation).
 - **Version 0.1.10.** See [C5 test results and limits](../supervisor/MANAGEMENT.md#version-0110-manager-release). The panel now confirms that it read the supplied data during a refresh.
 - **Version 0.1.11.** Both startup modes prepared all four HDMI panels in the background with the manager in front. See [measurements and limits](../supervisor/MANAGEMENT.md#version-0111-background-hdmi-panels).
+- **Version 0.1.12, offline.** The packaged UI passed 368 assertions. During a simulated busy status read after an access grant the app recovered with a second read. Two failed reads produced a status warning. A rejected operation still showed a failure. Both startup modes ran badge preparation once after a transient verification failure. The native service, Rust supervisor and kernel module match 0.1.11 byte for byte.
 - **Still to test on this release** — cold boot and extended standby with the packaged badge reader.
