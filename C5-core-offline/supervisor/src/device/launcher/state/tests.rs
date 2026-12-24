@@ -3,6 +3,33 @@ use crate::device::launcher::tests::{config, Scratch};
 use std::os::unix::fs::{symlink, PermissionsExt};
 
 #[test]
+fn syslog_settings_have_no_launch_authority() {
+    let s = Scratch::new();
+    let c = config();
+    let d = s.open();
+    let file = s.0.join("syslog.conf");
+    assert!(d.syslog_target().is_none());
+    assert!(d.configure_syslog("example.invalid:514").is_err());
+    d.configure_syslog("127.0.0.1:5514").unwrap();
+    assert_eq!(d.syslog_target().unwrap().port(), 5514);
+    assert!(s.lock().ready().unwrap().is_none());
+    s.arm(c);
+    let before = std::fs::read(s.0.join(ARMED)).unwrap();
+    std::fs::write(&file, b"broken").unwrap();
+    assert!(d.syslog_target().is_none());
+    assert_eq!(s.lock().ready().unwrap(), Some(c));
+    d.configure_syslog("off").unwrap();
+    symlink(s.0.join(ARMED), &file).unwrap();
+    assert!(d.syslog_target().is_none());
+    assert!(d.configure_syslog("off").is_err());
+    assert!(d.configure_syslog("10.0.0.1:5514").is_err());
+    assert_eq!(std::fs::read(s.0.join(ARMED)).unwrap(), before);
+    drop(s.lock().claim(c, |_| Ok(())).unwrap());
+    assert!(s.lock().unconfirmed());
+    assert!(s.lock().ready().unwrap().is_none());
+}
+
+#[test]
 fn absent_corrupt_and_mismatched_records_stay_off() {
     let s = Scratch::new();
     assert_eq!(s.lock().ready().unwrap(), None);

@@ -4,7 +4,7 @@
   const app=$('app'), modal=$('modal'), live=$('live');
   const labels={overview:'Overview',startup:'Startup',diagnostics:'Diagnostics',manage:'Manage',about:'About'};
   const modes={powerOn:'At power on',firstStream:'First DTS stream'};
-  const version='0.1.19';
+  const version='0.1.20';
   const formats='Pass DTS core over eARC, ARC or Optical.\nDTS-HD Master Audio requires eARC.';
   const escape=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const safeMode=mode=>mode==='first-stream'?'firstStream':'powerOn';
@@ -400,6 +400,10 @@
       standby_sampling:'Checking quiet audio in standby',standby_clock:'HDMI clock changed in standby',standby_changed:'Standby audio state changed',
       standby_gap:'Gap in standby observations',standby_ready:'Standby audio stable',standby_released:'Waiting for shutdown acknowledgement',
       standby_ack:'Shutdown acknowledged',
+      boot_unconfirmed:'Previous shutdown unconfirmed',owner_failed:'Driver owner cycle failed',
+      health_failed:'Driver health check failed',release_failed:'Driver release unconfirmed',
+      ack_failed:'Shutdown acknowledgement failed',rearm_failed:'Startup permission renewal failed',
+      power_hint:'Power notification received',power_fallback:'Using power polling',
       profile_requested:'Requested an HDMI audio update',profile_verified:'Verified the updated HDMI profile',
       profile_unconfirmed:'HDMI profile update unconfirmed',profile_suppressed:'Prevented a repeated HDMI reset',
       model_restored:'Original HDMI setting restored',disable_requested:'Disable requested',stopped:'Supervisor stopped',refused:'Operation declined'};

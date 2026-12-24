@@ -950,6 +950,9 @@ impl Backend for Tv {
     fn standby_ready(&self, id: u64) -> bool {
         cfg!(feature = "event-startup") && self.shutdown.observe(id)
     }
+    fn standby_pending(&self) -> bool {
+        self.shutdown.phase().is_some()
+    }
     fn request_idle(&self, id: u64) -> bool {
         viewer::request_close(id).is_ok()
     }

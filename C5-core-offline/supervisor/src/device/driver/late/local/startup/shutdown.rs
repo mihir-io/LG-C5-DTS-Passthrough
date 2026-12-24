@@ -30,10 +30,40 @@ fn quiet(f: &Frame, id: u64) -> bool {
         && f.outputs.3[0] == "On"
 }
 
-#[derive(PartialEq)]
 struct Sample {
     frame: Frame,
     counters: crate::Stats,
+}
+
+// Only compare *accepted* quiet samples. HDMI 1's EDID is an input
+// advertisement, unrelated to decoder/output quiescence. Keep the reads
+// and all other checks, including underflows and every live hook counter.
+impl Sample {
+    fn agrees(&self, next: &Self) -> bool {
+        let (a, b) = (&self.frame, &next.frame);
+        a.owner == b.owner
+            && a.decoders == b.decoders
+            && a.outputs == b.outputs
+            && a.arc_on == b.arc_on
+            && a.arc_fields == b.arc_fields
+            && a.optic_fields == b.optic_fields
+            && self.counters == next.counters
+            && a.hdmi[..5] == b.hdmi[..5]
+            && (a.hdmi[5] == b.hdmi[5] || adjacent_cts(&a.hdmi, &b.hdmi[5]))
+    }
+}
+
+fn adjacent_cts(base: &[String; 6], next: &str) -> bool {
+    let positive = |raw: &str| {
+        raw.parse::<u32>()
+            .ok()
+            .filter(|n| *n > 0 && n.to_string() == raw)
+    };
+    base[0] == "1"
+        && base[1] == "1"
+        && positive(&base[3]).is_some()
+        && positive(&base[4]).is_some()
+        && matches!((positive(&base[5]),positive(next)), (Some(a),Some(b)) if a.abs_diff(b)==1)
 }
 fn sample(id: u64) -> std::result::Result<Sample, Option<Event>> {
     let missing = |_| Some(Event::StandbyRead);
@@ -91,11 +121,13 @@ impl Monitor {
             return false;
         };
         // A long gap cannot count as evidence of quiet hardware.
-        let since = match previous {
+        // Anchor the comparison to the FIRST sample, never to the preceding
+        // tick. A ramp of one count per observation must not qualify.
+        let (since, anchor) = match previous {
             Some((start, last, old))
-                if old == s && t.checked_sub(last).is_some_and(|dt| dt <= 2_000_000) =>
+                if old.agrees(&s) && t.checked_sub(last).is_some_and(|dt| dt <= 2_000_000) =>
             {
-                start
+                (start, old)
             }
             Some((_, last, old)) => {
                 let reason = if t.checked_sub(last).is_none_or(|dt| dt > 2_000_000) {
@@ -106,14 +138,14 @@ impl Monitor {
                     Event::StandbyChanged
                 };
                 self.note(Some(reason));
-                t
+                (t, s)
             }
             None => {
                 self.note(Some(Event::StandbySampling));
-                t
+                (t, s)
             }
         };
-        self.prior.set(Some((since, t, s)));
+        self.prior.set(Some((since, t, anchor)));
         self.stable.set(t.saturating_sub(since) >= 2_100_000);
         if self.ready() {
             self.note(Some(Event::StandbyReady));
@@ -122,6 +154,9 @@ impl Monitor {
     }
     pub(super) fn ready(&self) -> bool {
         self.stable.get()
+    }
+    pub(super) fn phase(&self) -> Option<Event> {
+        self.last_event.get()
     }
     pub(super) fn observe(&self, id: u64) -> bool {
         let s = sample(id).inspect_err(|reason| self.note(*reason)).ok();
@@ -214,15 +249,17 @@ mod tests {
         assert!(!quiet(&g, 73));
     }
     #[test]
-    fn quiet_hardware_still_needs_a_stable_clock_and_uninterrupted_samples() {
+    fn one_tick_dither_and_profile_republication_preserve_quiet_evidence() {
         let m = Monitor::default();
         for i in 0..9 {
             let mut s = fixture();
             s.frame.hdmi[5] = (468751 + i % 2).to_string();
+            s.frame.input1 = sha(i.to_string().as_bytes());
+            s.frame.edid = s.frame.input1.clone();
             assert!(quiet(&s.frame, 73));
-            assert!(!m.update(i * 1_030_000, Some(s)));
+            assert_eq!(m.update(i * 1_030_000, Some(s)), i >= 3);
         }
-        assert_eq!(m.last_event.get(), Some(Event::StandbyClock));
+        assert_eq!(m.last_event.get(), Some(Event::StandbyReady));
         assert!(!m.update(11_000_000, Some(fixture())));
         assert_eq!(m.last_event.get(), Some(Event::StandbyGap));
         assert!(!m.update(12_030_000, Some(fixture())));
@@ -233,6 +270,50 @@ mod tests {
         changed.frame.arc_fields = json!({"Underflow":"372"});
         assert!(!m.update(14_100_000, Some(changed)));
         assert_eq!(m.last_event.get(), Some(Event::StandbyChanged));
+    }
+
+    #[test]
+    fn ramps_unknown_clocks_and_real_audio_changes_still_block_release() {
+        let m = Monitor::default();
+        for i in 0..30 {
+            let mut s = fixture();
+            s.frame.hdmi[5] = (468751 + i).to_string();
+            assert!(!m.update(i * 250_000, Some(s)));
+        }
+        assert_eq!(m.phase(), Some(Event::StandbyClock));
+        for (field, changed) in [
+            (0, "0"),
+            (1, "0"),
+            (2, "DTS_HD"),
+            (3, "192000"),
+            (4, "5185"),
+            (5, "468753"),
+            (5, "unknown"),
+            (5, "0"),
+        ] {
+            let mut s = fixture();
+            s.frame.hdmi[field] = changed.into();
+            assert!(!fixture().agrees(&s));
+        }
+        for bad in ["0", "-1", "001", "+1", "bad"] {
+            let mut s = fixture();
+            s.frame.hdmi[5] = bad.into();
+            assert!(!adjacent_cts(&s.frame.hdmi, "1"));
+        }
+        let mut s = fixture();
+        s.frame.owner += 1;
+        assert!(!fixture().agrees(&s));
+        for counter in [
+            "calls_seen",
+            "hd_status_seen",
+            "overrides",
+            "input_starts",
+            "mute_fixes",
+        ] {
+            let mut s = fixture();
+            s.counters.insert(counter.into(), 1);
+            assert!(!fixture().agrees(&s));
+        }
     }
 
     #[test]

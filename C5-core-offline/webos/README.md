@@ -1,10 +1,10 @@
 # DTS Passthrough for webOS
 
-Version 0.1.19 is an offline development build for **LG OLED77C5PUA, webOS 25, firmware 33.31.69**. The new package has not been installed on a TV. The latest release remains [0.1.16 with its requirements and removal steps](https://github.com/mihir-io/LG-C5-DTS-Passthrough/releases/tag/v0.1.16). This package requires a verified eARC path for automatic startup. It supports DTS core and DTS-HD Master Audio from external HDMI sources. Earlier lab tests passed DTS core over ARC and Optical. This build includes [HDMI badge support](../badges/README.md) for DTS and DTS-HD. See the [controller checks and recovery contract](../supervisor/MANAGEMENT.md).
+Version 0.1.20 is an offline development build for **LG OLED77C5PUA, webOS 25, firmware 33.31.69**. The new package has not been installed on a TV. The latest release remains [0.1.16 with its requirements and removal steps](https://github.com/mihir-io/LG-C5-DTS-Passthrough/releases/tag/v0.1.16). This package requires a verified eARC path for automatic startup. It supports DTS core and DTS-HD Master Audio from external HDMI sources. Earlier lab tests passed DTS core over ARC and Optical. This build includes [HDMI badge support](../badges/README.md) for DTS and DTS-HD. See the [controller checks and recovery contract](../supervisor/MANAGEMENT.md).
 
-## Updating to 0.1.19
+## Updating to 0.1.20
 
-Stop playback and keep the receiver/soundbar powered. The controller changed in 0.1.19. If the previous version cannot restore the TV, keep the installed audio files and receipt, update the app package and grant access if prompted. Use **Restore options** to finish removing the previous audio software. Then install the new audio software from Overview.
+Stop playback and keep the receiver/soundbar powered. The controller changed in 0.1.20. If the previous version cannot restore the TV, keep the installed audio files and receipt, update the app package and grant access if prompted. Use **Restore options** to finish removing the previous audio software. Then install the new audio software from Overview.
 
 ### If restoration gets stuck
 
@@ -48,6 +48,10 @@ If the app cannot confirm eARC, keep the receiver/soundbar connected and powered
 
 A source can keep its HDMI clock active after playback stops. The [release check](../supervisor/src/device/driver/late/local/startup.rs) evaluates the decoder slots, source state, output and counters together. A stale DTS-HD request on a stopped decoder can identify the previous HDMI viewer. Closing that viewer in the background still requires an independent check that the audio path is idle before the driver can unload.
 
+## Standby and recovery
+
+Version 0.1.20 listens for power notifications while the driver runs in either startup mode. If the subscription is unavailable, the controller continues polling. A notification can bring a check forward. Only verified quiet hardware, a successful driver release and an independent acknowledgement allow the next automatic start. After an incomplete shutdown the app may still require recovery. See [offline validation and limits](../supervisor/MANAGEMENT.md#version-0120-standby-and-remote-diagnostics).
+
 ## Diagnostics and privacy
 
 Open **Diagnostics → TV sound checklist** to review the selected output and input settings. HDMI and Optical both get a check mark. **TV Speaker** shows **No passthrough output selected**. The badge says *selected* until LG confirms an HDMI return link, then shows ARC or eARC and the HDMI port when available. Selecting Optical cannot confirm a physical link or decoder lock.
@@ -62,6 +66,24 @@ Open **Diagnostics → TV sound checklist** to review the selected output and in
 Select a row, review the new value and confirm. Sound can pause or move to a different speaker. The app sends only one fixed LG preference per action. The controller checks the option is active and visible, checks for a changed menu and verifies the resulting setting twice. An unconfirmed change requires a refresh. Opening the checklist and selecting Cancel are read-only. These choices are ordinary TV preferences and remain after removing the app. They are separate from the managed `edidType` restoration.
 
 Verbose logging is off by default. It records event names and elapsed milliseconds in RAM for up to 15 minutes or 16 KiB. Stopping or reaching either limit keeps the history. Starting a new session replaces it. **Diagnostics → Event history → Clear** deletes it. Uninstalling the audio software or a full reboot also removes it. Setup and activation state still require durable writes.
+
+### Optional remote syslog
+
+Remote logging is off by default. This development build has an administrator setting on the installed controller. The on-screen **Verbose logging** switch still controls only the short RAM history. Syslog works independently, including when verbose logging is off. No log is saved to flash.
+
+For a future installation, use a trusted LAN collector that accepts UDP syslog. The example uses a loopback listener. Substitute the collector’s numeric private IPv4 address and UDP port. These commands require the installed 0.1.20 audio software and administrator access.
+
+```sh
+ctl=/var/lib/webosbrew/c5-launcher/bin/c5-supervisor
+"$ctl" --c5-app syslog 127.0.0.1:5514
+"$ctl" --c5-app syslog status
+```
+
+Status confirms local configuration only. To stop forwarding or before changing destinations, run `"$ctl" --c5-app syslog off`. The only additional saved file is the optional private destination setting, `c5-launcher/syslog.conf`. Removing the audio software also removes its setting. Entering an invalid address or disabling forwarding cannot authorize a driver start.
+
+The controller sends a short event name, process ID and boot-relative time to the chosen server. The receiving server also sees the source IP. UDP is plaintext and delivery is best effort. Each event gets one nonblocking send. Missing packets are possible, especially during shutdown. The controller never waits for a reply, retries a lost message or saves a backlog. For example, the sequence `standby_released`, `standby_ack`, `standby` indicates successful renewal. A missing event alone cannot establish a crash.
+
+### Support reports
 
 The optional report is generated locally. The preview shows how many retained events it includes, even when logging is off. View details to inspect each entry. If history is unavailable the report says so and omits it. Clear the history and generate a fresh report to exclude existing events. There is no automatic upload. It includes build information, interface availability and derived fingerprints of reference modules and audio libraries. It omits firmware contents, kernels, raw logs, network identifiers, serial numbers and EDID bytes. The report can identify a known build or narrow down differences. It cannot establish compatibility with a new binary on its own.
 

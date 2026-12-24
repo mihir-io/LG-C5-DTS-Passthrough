@@ -134,6 +134,7 @@ impl Layout {
               {"path":"init.d/41-c5-dts","sha256":app_hash,"mode":"0700"}
             ],
             "createdOnly":true,
+            "optionalDiagnostics": ["c5-launcher/syslog.conf"],
             "runtime":{"owner":"c5-supervisor","module":"earc_route","temporaryDiagnostics":"/tmp/c5-dts-debug/trace"},
             "activation":{"stateFiles":["pending","armed","spent","stop","disabled","earc-restore"],
                 "setting":"tv.model.edidType","before":original,"enabled":profile::TRIAL,
@@ -152,13 +153,20 @@ impl Layout {
             .ok_or("missing original model")?;
         let expected = self.manifest(app, original);
         // Exact pre-0.1.17 receipts still own their original installation.
-        let mut legacy = expected.clone();
+        let mut previous = expected.clone();
+        previous
+            .as_object_mut()
+            .unwrap()
+            .remove("optionalDiagnostics");
+        let mut legacy = previous.clone();
         legacy["activation"]["stateFiles"] =
             json!(["pending", "armed", "spent", "stop", "disabled"]);
         check(
             m.mode() & 0o7777 == 0o600
                 && original == "TrueHD"
-                && (raw == expected.to_string().as_bytes() || raw == legacy.to_string().as_bytes()),
+                && (raw == expected.to_string().as_bytes()
+                    || raw == previous.to_string().as_bytes()
+                    || raw == legacy.to_string().as_bytes()),
             "installation receipt missing or changed",
         )?;
         Ok(original.to_owned())
@@ -253,6 +261,22 @@ impl Layout {
             check(!exists(&staging)?, "ambiguous deployment")?;
             self.verify_pair(&self.root, app)?;
             empty_except(&self.root.join("bin"), &[APP, driver::DRIVER])?;
+            if exists(&self.root.join(syslog::CONFIG))? {
+                // Never claim ownership under an older receipt.
+                let receipt = package::private_file(
+                    &self.root.join(MANIFEST),
+                    self.uid,
+                    MANIFEST_LIMIT,
+                    false,
+                )?;
+                check(
+                    receipt == self.manifest(app, "TrueHD").to_string().as_bytes(),
+                    "unowned diagnostics setting",
+                )?;
+                empty_except(&self.root, &["bin", MANIFEST, syslog::CONFIG])?;
+                let d = disk(Store::open(&self.root, String::new(), self.uid))?;
+                disk(d.configure_syslog("off"))?;
+            }
             if exists(&self.job)? {
                 empty_except(&self.root, &["bin", MANIFEST])?;
                 self.verify_job(&self.job, app)?;
@@ -316,6 +340,22 @@ mod tests {
         };
         let layout = Layout::new(&d.0, rustix::process::geteuid().as_raw(), sha(&pair.module));
         (d, layout, pair)
+    }
+    #[test]
+    fn owned_remote_destination_is_removed_and_legacy_files_are_protected() {
+        let (_scratch, l, p) = setup();
+        l.install(&p, "TrueHD").unwrap();
+        let d = Store::open(&l.root, "fixture".into(), l.uid).unwrap();
+        d.configure_syslog("127.0.0.1:5514").unwrap();
+        let receipt = l.manifest(&p.app, "TrueHD");
+        let mut old = receipt.clone();
+        old.as_object_mut().unwrap().remove("optionalDiagnostics");
+        fs::write(l.root.join(MANIFEST), old.to_string()).unwrap();
+        assert!(l.remove(&p.app).is_err());
+        assert!(l.job.exists() && d.syslog_target().is_some());
+        fs::write(l.root.join(MANIFEST), receipt.to_string()).unwrap();
+        l.remove(&p.app).unwrap();
+        assert!(!l.root.exists() && !l.job.exists());
     }
     #[test]
     fn reinstall_after_package_removal_restores_the_recorded_key_in_both_modes() {
@@ -409,6 +449,12 @@ mod tests {
         let (_d, l, p) = setup();
         l.install(&p, "TrueHD").unwrap();
         let mut legacy = l.manifest(&p.app, "TrueHD");
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("optionalDiagnostics");
+        fs::write(l.root.join(MANIFEST), legacy.to_string()).unwrap();
+        assert_eq!(l.original(&p.app).unwrap(), "TrueHD");
         let list = legacy["activation"]["stateFiles"].as_array_mut().unwrap();
         assert_eq!(list.pop(), Some(json!("earc-restore")));
         fs::write(l.root.join(MANIFEST), legacy.to_string()).unwrap();

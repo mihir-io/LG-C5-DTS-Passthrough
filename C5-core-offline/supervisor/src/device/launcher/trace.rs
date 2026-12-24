@@ -34,6 +34,14 @@ pub(in crate::device) enum Event {
     StandbyReady,
     StandbyReleased,
     StandbyAck,
+    BootUnconfirmed,
+    OwnerFailed,
+    HealthFailed,
+    ReleaseFailed,
+    AckFailed,
+    RearmFailed,
+    PowerHint,
+    PowerFallback,
     Standby,
     Awake,
     Retired,
@@ -186,6 +194,7 @@ fn run(action: Action) -> Result<Value> {
     access(Path::new(DIR), 0, now(), action)
 }
 pub(in crate::device) fn record(event: Event) {
+    super::syslog::log(event);
     if !cfg!(test) && Path::new(DIR).exists() {
         let _ = run(Action::Add(event));
     }

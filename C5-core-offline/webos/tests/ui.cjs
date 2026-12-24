@@ -297,6 +297,13 @@ const qt=k=>'[data-key="'+k+'"]';
     eq(await page.getAttribute(qt('trace'),'aria-checked'),'false');
     eq(await page.evaluate(()=>fixture.trace.events),recorded);
     await verifyReport('stopped',recorded);
+    const transitions=['profile_requested','profile_verified','profile_unconfirmed','profile_suppressed',
+      'standby_power','standby_audio','standby_read','standby_sampling','standby_clock','standby_changed',
+      'standby_gap','standby_ready','standby_released','standby_ack','boot_unconfirmed','owner_failed',
+      'health_failed','release_failed','ack_failed','rearm_failed','power_hint','power_fallback']
+      .map((event,i)=>({event,elapsed_ms:100*i}));
+    await page.evaluate(events=>fixture.trace={status:'stopped',active:false,events},transitions);
+    await verifyReport('stopped',transitions);
     for(const status of ['expired','full']) {
       const events=status==='full'?Array.from({length:410},(_,i)=>({elapsed_ms:i*2011,event:i%2?'awake':'retired'})):recorded;
       await page.evaluate(trace=>fixture.trace=trace,{active:false,status,events});

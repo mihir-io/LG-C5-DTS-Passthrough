@@ -14,6 +14,8 @@ pub(super) mod app;
 #[cfg(feature = "boot-lab")]
 pub(in crate::device) mod boot_lab;
 mod package;
+mod power;
+mod syslog;
 pub(super) mod trace;
 use trace::Event as Milestone;
 mod state;
@@ -194,6 +196,9 @@ pub(super) trait Backend {
     ) -> Result<()>;
     fn healthy(&self, id: u64) -> Result<()>;
     fn standby_ready(&self, id: u64) -> bool;
+    fn standby_pending(&self) -> bool {
+        false
+    }
     fn can_release(&self, id: u64) -> bool;
     // A close request is never proof of release. The next tick must
     // independently read the driver and observe a quiet audio path.
@@ -277,7 +282,8 @@ fn owner_loop<B: Backend>(locked: Locked, b: &B, pipe: &mut impl Wire) -> Result
             pipe.send(&format!("active {id}"))?;
             loop {
                 check(pipe.read(25)? == "tick", "unexpected resident request")?;
-                b.healthy(id)?;
+                b.healthy(id)
+                    .inspect_err(|_| trace::record(Milestone::HealthFailed))?;
                 let request = disk(lease.request())?;
                 if c.cycle == Cycle::Recurring && b.standby_ready(id) {
                     parked = request == Request::Run;
@@ -295,6 +301,11 @@ fn owner_loop<B: Backend>(locked: Locked, b: &B, pipe: &mut impl Wire) -> Result
                     pipe.send("draining")?;
                     continue;
                 }
+                if c.cycle == Cycle::Recurring && b.standby_pending() {
+                    // Never refresh an EDID during a power transition.
+                    pipe.send("settling")?;
+                    continue;
+                }
                 if let Some(watch) = &mut profiles {
                     watch.tick(id, || {
                         matches!(lease.request(), Ok(Request::Run)) && b.healthy(id).is_ok()
@@ -304,15 +315,18 @@ fn owner_loop<B: Backend>(locked: Locked, b: &B, pipe: &mut impl Wire) -> Result
             }
             Ok(())
         })?;
-        b.released()?;
+        b.released()
+            .inspect_err(|_| trace::record(Milestone::ReleaseFailed))?;
         trace::record(Milestone::Retired);
         if parked && disk(lease.request())? == Request::Run {
             trace::record(Milestone::StandbyReleased);
-            pipe.send("standby-released")?;
-            check(pipe.read(6)? == "ack-standby", "standby acknowledgement")?;
+            pipe.send("standby-released")
+                .and_then(|()| check(pipe.read(6)? == "ack-standby", "standby acknowledgement"))
+                .inspect_err(|_| trace::record(Milestone::AckFailed))?;
             trace::record(Milestone::StandbyAck);
             if disk(lease.request())? == Request::Run {
-                disk(lease.standby_exit())?;
+                disk(lease.standby_exit())
+                    .inspect_err(|_| trace::record(Milestone::RearmFailed))?;
                 trace::record(Milestone::Standby);
                 #[cfg(feature = "boot-lab")]
                 eprintln!("standby renewed {}", now());
@@ -340,7 +354,8 @@ fn owner_main() -> Result<()> {
     let mut pipe = Pipe(receive(std::io::stdin())?);
     say("ready")?;
     check(pipe.read(5)? == "begin", "launcher handshake")?;
-    let outcome = owner_loop(locked, &tv, &mut pipe);
+    let outcome =
+        owner_loop(locked, &tv, &mut pipe).inspect_err(|_| trace::record(Milestone::OwnerFailed));
     // Reopen exclusively. A competing launcher, changed mount, corrupt
     // receipt or a still-busy driver vetoes recovery. No automatic rearm.
     let final_lock = disk(d.lock())?;
@@ -374,6 +389,9 @@ fn supervise() -> Result<()> {
     loop {
         let locked = disk(store()?.lock())?;
         let Some(config) = disk(locked.ready())? else {
+            if locked.unconfirmed() {
+                trace::record(Milestone::BootUnconfirmed);
+            }
             disk(locked.reconcile(restore_model))?;
             if disk(locked.request())? == Request::Stop {
                 disk(locked.stopped_unloaded())?;
@@ -471,6 +489,7 @@ fn session(locked: Locked, config: Config, wake: startup::Wake) -> Result<Option
         startup::resume(&tv, &candidate, id)?;
         trace::record(Milestone::Verified);
         let resident = now();
+        let mut cadence = power::Cadence::for_cycle(config.cycle);
         #[cfg(feature = "boot-lab")]
         candidate.describe("resident");
         loop {
@@ -489,11 +508,13 @@ fn session(locked: Locked, config: Config, wake: startup::Wake) -> Result<Option
                         _ => return Err("unexpected standby handoff"),
                     }
                 }
-                reply @ ("resident" | "draining") => {
-                    if let Some(panel) = &panel {
-                        panel.sample(if reply == "resident" { id } else { 0 });
+                reply @ ("resident" | "draining" | "settling") => {
+                    if reply != "settling" {
+                        if let Some(panel) = &panel {
+                            panel.sample(if reply == "resident" { id } else { 0 });
+                        }
                     }
-                    sleep(1000)
+                    cadence.wait(reply == "settling")
                 }
                 _ => return Err("resident owner lost"),
             }

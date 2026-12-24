@@ -432,3 +432,40 @@ The [restore tests](src/device/standalone/refresh/tests.rs) cover 512 combinatio
 A private replay reconstructed the stale HDMI 1 and HDMI 3 images from the saved originals and matched the digests observed during the failure. The 0.1.18 planner skipped both. Version 0.1.19 predicted both original images exactly. No hardware captures are part of the regression fixtures.
 
 The native suite passed 241 unit tests and seven example tests. ARM emulation passed 239 unit tests and seven example tests. The boot lab passed 241 unit tests and ten example tests. Formatting, Clippy, the native bridge checks and 434 packaged UI assertions passed. The driver binary is unchanged from 0.1.18. A live app-initiated recovery with the new controller remains untested.
+
+## Version 0.1.20 standby and remote diagnostics
+
+**Offline development build.** The release pair uses the existing kernel module. There was no installation, power cycle or setting change on a C5 during this validation.
+
+### Decision and timing
+
+1. The [controller](src/device/launcher/power.rs) requests power events from LG's existing power endpoint through one direct Luna client with a private terminal. It bounds line length and reads at most one buffer per heartbeat. A valid hint can shorten the wait for the next owner tick. A silent, unavailable or disconnected client leaves polling available.
+2. The [independent owner](src/device/launcher.rs) reads current power and hardware state. When it reports a transition or pending standby sample, the controller changes the wait between observations from one second to 250 ms for up to ten seconds. After that it resumes normal polling and continues checking. No time limit grants or revokes startup permission. These are wait intervals, so the time each check takes is additional.
+3. The [standby monitor](src/device/driver/late/local/startup/shutdown.rs) still requires completed Active Standby, the expected driver owner, stopped and muted bound slots or a fully closed peer, and the original output checks. The quiet observation window is still 2.1 seconds. A gap over two seconds, a failed read, a wake or a real state change invalidates the evidence.
+4. A different input EDID digest alone no longer cancels quiet evidence. The monitor still reads the EDID. It allows one count of HDMI CTS variation from the first sample when the link and audio data are present and the sample rate, N and CTS are positive. The anchor stays fixed, so cumulative drift starts a new window. Connection, data, codec, sample rate and N must agree. All decoder and output fields, underflows and driver counters remain checked. Even unmatched callback counts can indicate a hook is executing.
+5. Release still requires fresh owner and audio health checks, a final quiet observation, verified driver removal and a live acknowledgement. Only the existing recurring permission transition may restore `armed`. A disable request, lost controller, failed health check, failed removal or interrupted acknowledgement cannot be overridden by timing, notifications or diagnostic records. A leftover `spent` permission still blocks the next automatic load.
+
+### Remote evidence
+
+The [optional syslog sender](src/device/launcher/syslog.rs) uses RFC 5424 messages, local0, informational or warning severity. See [administrator configuration](../webos/README.md#optional-remote-syslog). The sender accepts only numeric private or loopback IPv4 with a nonzero port. It sends one small UDP datagram per event, without DNS, a session, retransmission, an acknowledgement or disk buffering. Configuration errors and socket errors are isolated from launcher decisions. The application service still accepts only its fixed operations with empty request objects. The new destination is set through the installed controller only.
+
+| Event | Meaning |
+| --- | --- |
+| `power_hint`, `power_fallback` | An early power check was requested, or the client could not start or stopped. A silent client can fall back to the ordinary tick without an error event. |
+| `standby_power`, `standby_audio`, `standby_read` | Transition unfinished, audio still busy, or a required read unavailable |
+| `standby_clock`, `standby_changed`, `standby_gap` | Clock comparison failed, other state changed, or sampling continuity was lost |
+| `standby_ready`, `retired`, `standby_released` | Quiet evidence collected, removal verified, acknowledgement requested |
+| `standby_ack`, `standby` | Acknowledgement received, then permission renewal completed |
+| `health_failed`, `release_failed`, `ack_failed`, `rearm_failed` | A corresponding supervisor check failed |
+| `owner_failed`, `refused` | The owner loop or application worker returned an error |
+| `boot_unconfirmed` | An active request had an unrenewed spent permission on startup. It does not identify why the previous run ended. |
+
+Packets can be lost or reordered. Use the sender uptime and process ID alongside collector timestamps. A power cut or abrupt process exit can preclude the final message. There is no persistent on-TV event history. The existing opt-in RAM capture now exports the full set of typed profile and standby events through the QR report.
+
+### Offline validation
+
+* Native Rust passed 249 unit tests and seven example tests. ARM emulation passed 246 unit tests and seven example tests. The boot lab passed 249 unit tests and ten example tests. Formatting and Clippy passed. The package passed bridge and ARM pair checks and 448 UI assertions, including QR round trips with the new event names.
+* The native and ARM release builds produced identical decisions for 2,249 observations from 19 ARC and eARC recordings. Each stopped on the intended observation in 34 injected faults.
+* Four earlier standby captures supplied HDMI data, decoder rows, output flags and underflows. Unrecorded fields used quiet fixtures. These projections met the quiet requirement 2.24 to 2.33 seconds after the first quiet sample. Injected unmute and changing counters blocked all four. A change from zero CTS to one was rejected. This replay cannot establish actual wake time or speedup on a C5.
+* A simulated client tested terminal delivery and disconnect. The loopback collector went offline and returned without receiving a backlog. The launcher simulator exercised both startup modes and both DTS formats with an absent UDP listener and injected send failures. Clean cycles rearmed, playback survived logging failures, and failed release, health or acknowledgement tests denied three subsequent starts each. An invalid or linked configuration could not alter the permission. No external syslog destination was configured.
+* Live checks remain for the firmware's subscription responses, standby scheduling, the real network path during shutdown and both wake modes. The earlier unexplained shutdowns cannot be attributed to a specific cause from these tests.

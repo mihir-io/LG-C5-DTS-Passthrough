@@ -20,6 +20,10 @@ const Report = (() => {
     if(r.verbose) {
       const {status,events}=r.verbose;
       const allowed=new Set(['recording_started','enabled','listening','claimed','audit_complete','loaded',
+        'profile_requested','profile_verified','profile_unconfirmed','profile_suppressed',
+        'standby_power','standby_audio','standby_read','standby_sampling','standby_clock','standby_changed',
+        'standby_gap','standby_ready','standby_released','standby_ack','boot_unconfirmed','owner_failed',
+        'health_failed','release_failed','ack_failed','rearm_failed','power_hint','power_fallback',
         'verified','standby','awake','retired','model_restored','disable_requested','stopped','refused']);
       if(!['recording','stopped','expired','full'].includes(status)||!Array.isArray(events))
         throw Error('Invalid history');

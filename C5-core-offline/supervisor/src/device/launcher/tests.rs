@@ -53,6 +53,7 @@ struct Fake<'a> {
     checks: Cell<usize>,
     busy: Cell<u32>,
     standby: bool,
+    settling: Cell<u32>,
 }
 impl<'a> Fake<'a> {
     fn new(dir: &'a Scratch, source: &'static str) -> Self {
@@ -64,6 +65,7 @@ impl<'a> Fake<'a> {
             checks: Cell::new(0),
             busy: Cell::new(0),
             standby: false,
+            settling: Cell::new(0),
         }
     }
     fn step(&self, s: &'static str) -> Result<()> {
@@ -113,6 +115,13 @@ impl Backend for Fake<'_> {
     }
     fn standby_ready(&self, id: u64) -> bool {
         assert_eq!(id, 70);
+        if self.settling.get() != 0 {
+            self.settling.set(self.settling.get() - 1);
+            return false;
+        }
+        self.standby
+    }
+    fn standby_pending(&self) -> bool {
         self.standby
     }
     fn request_idle(&self, id: u64) -> bool {
@@ -225,6 +234,89 @@ fn both_policies_either_cycle_and_already_playing_dts() {
         }
     }
 }
+#[test]
+fn syslog_outages_cannot_stop_streams_or_authorize_a_failed_shutdown() {
+    use std::io;
+    use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
+    static SENDS: AtomicUsize = AtomicUsize::new(0);
+    fn offline(_: SocketAddrV4, _: &[u8]) -> io::Result<usize> {
+        let errors = [
+            io::ErrorKind::WouldBlock,
+            io::ErrorKind::NetworkUnreachable,
+            io::ErrorKind::ConnectionRefused,
+            io::ErrorKind::PermissionDenied,
+        ];
+        Err(errors[SENDS.fetch_add(1, Ordering::SeqCst) % errors.len()].into())
+    }
+    let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let SocketAddr::V4(dest) = socket.local_addr().unwrap() else {
+        panic!()
+    };
+    drop(socket);
+    // Real UDP to an absent local collector, then errors on every event.
+    for errors in [false, true] {
+        syslog::simulate(dest, errors.then_some(offline), || {
+            for policy in [Policy::PowerOn, Policy::FirstStream] {
+                for (source, probe) in [("DTS", "probe DTS"), ("DTS_HD", "probe DTS_HD")] {
+                    for (fault, ack, renew) in [
+                        ("", "ack-standby", true),
+                        ("", "bad", false),
+                        ("remove", "ack-standby", false),
+                        ("released", "ack-standby", false),
+                        ("healthy", "ack-standby", false),
+                    ] {
+                        let s = Scratch::new();
+                        let c = Config {
+                            policy,
+                            cycle: Cycle::Recurring,
+                        };
+                        s.arm(c);
+                        let mut b = Fake::new(&s, source);
+                        b.standby = true;
+                        b.settling.set(2);
+                        b.fail = fault;
+                        let mut w =
+                            Events::new(&s, &[probe, "confirmed", "tick", "tick", "tick", ack]);
+                        assert_eq!(owner_loop(s.lock(), &b, &mut w).is_ok(), renew);
+                        assert_eq!(s.lock().ready().unwrap(), renew.then_some(c));
+                        assert_eq!(s.lock().unconfirmed(), !renew);
+                        if renew {
+                            assert_eq!(
+                                &w.output[2..],
+                                [
+                                    "active 70",
+                                    "settling",
+                                    "settling",
+                                    "standby-released",
+                                    "parked"
+                                ]
+                            );
+                            let next = Fake::new(&s, source);
+                            let mut w =
+                                Events::new(&s, &[probe, "confirmed", "tick", "tick", "disable"]);
+                            owner_loop(s.lock(), &next, &mut w).unwrap();
+                            assert_eq!(
+                                &w.output[2..],
+                                ["active 70", "resident", "resident", "stopped"]
+                            );
+                            assert_eq!(s.open().request().unwrap(), Request::Disable);
+                        } else {
+                            for _ in 0..3 {
+                                let next = Fake::new(&s, source);
+                                let mut w = Events::new(&s, &[probe]);
+                                owner_loop(s.lock(), &next, &mut w).unwrap();
+                                assert_eq!(w.output, ["skipped"]);
+                                assert!(next.calls.borrow().is_empty());
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+    assert!(SENDS.load(Ordering::SeqCst) >= 40);
+}
+
 #[test]
 fn automatic_standby_needs_verified_release_and_controller_ack() {
     for policy in [Policy::PowerOn, Policy::FirstStream] {

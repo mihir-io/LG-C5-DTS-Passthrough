@@ -25,7 +25,7 @@ pub(super) fn restore_installed() -> std::io::Result<()> {
 }
 use files::Layout;
 
-const BASE: &str = "/var/lib/webosbrew";
+pub(super) const BASE: &str = "/var/lib/webosbrew";
 const JOBS: &str = "/var/lib/webosbrew/init.d";
 const HBC: &str = "/var/luna/preferences/webosbrew_failsafe";
 
@@ -276,7 +276,9 @@ fn manage(args: &[String]) -> Result<Value> {
             production()?;
             return trace::command(&args[1]);
         }
-        ("enable", 2) | ("install" | "status" | "receipt" | "disable" | "uninstall", 1) => (),
+        ("syslog", 2)
+        | ("enable", 2)
+        | ("install" | "status" | "receipt" | "disable" | "uninstall", 1) => (),
         _ => return Err("unsupported operation or arguments"),
     }
     let l = Layout::system();
@@ -310,6 +312,20 @@ fn manage(args: &[String]) -> Result<Value> {
     let original = l.original(&installed)?;
     let d = store_for(&l.root, &installed)?;
     match verb {
+        // Administrator-only, separate from the fixed, argument-free LS2
+        // methods. Do not include the destination in support reports.
+        "syslog" => {
+            check(
+                installed == app && disk(std::env::current_exe())? == l.installed_exe(),
+                "installed controller only",
+            )?;
+            l.verify(&app)?;
+            if args[1] != "status" {
+                d.configure_syslog(&args[1])
+                    .map_err(|_| "invalid or existing syslog endpoint")?;
+            }
+            Ok(json!({"syslogEnabled":d.syslog_target().is_some()}))
+        }
         "receipt" => {
             let state =
                 disk(d.status())?.map(|(phase, c)| json!({"phase":phase,"mode":c.policy.name()}));

@@ -167,6 +167,27 @@ impl Store {
         }
         Ok(Request::Run)
     }
+    // Diagnostics are optional. Their presence, absence or contents never
+    // enter request(), status(), ready() or permission transfers.
+    pub(super) fn syslog_target(&self) -> Option<std::net::SocketAddrV4> {
+        self.check_dir().ok()?;
+        let (_, data) = self.entry(super::syslog::CONFIG).ok()??;
+        super::syslog::endpoint(&data)
+    }
+    pub(super) fn configure_syslog(&self, arg: &str) -> io::Result<()> {
+        self.check_dir()?;
+        let name = super::syslog::CONFIG;
+        if arg == "off" {
+            return self.clear(name);
+        }
+        let target = super::syslog::endpoint(arg.as_bytes())
+            .ok_or(io::Error::other("invalid syslog destination"))?;
+        if self.syslog_target() == Some(target) {
+            return Ok(());
+        }
+        // Change endpoints only after explicitly turning off the old one.
+        self.create(name, format!("{target}\n").as_bytes())
+    }
     // A request only withdraws authority, even if interrupted mid-write.
     pub(super) fn signal(&self, stop: Request) -> io::Result<()> {
         let key = match stop {
@@ -288,6 +309,10 @@ impl Locked {
             Some((ARMED, c)) => Some(c),
             _ => None,
         })
+    }
+    pub(super) fn unconfirmed(&self) -> bool {
+        matches!(self.request(), Ok(Request::Run))
+            && matches!(self.0.status(), Ok(Some((SPENT, _))))
     }
     pub(super) fn request(&self) -> io::Result<Request> {
         self.0.request()
