@@ -323,6 +323,9 @@ fn manage(args: &[String]) -> Result<Value> {
             if args[1] != "status" {
                 d.configure_syslog(&args[1])
                     .map_err(|_| "invalid or existing syslog endpoint")?;
+                if args[1] != "off" {
+                    syslog::detail("forwarding", format_args!("action=enabled"));
+                }
             }
             Ok(json!({"syslogEnabled":d.syslog_target().is_some()}))
         }
@@ -374,6 +377,9 @@ pub(in crate::device) fn dispatch() -> Result<()> {
     }
     if matches!(args.as_slice(),[v] if v=="run") {
         let result = worker(&Layout::system());
+        if let Err(reason) = result {
+            syslog::reason("worker_failed", reason);
+        }
         trace::record(if result.is_ok() {
             Milestone::Stopped
         } else {
@@ -381,9 +387,41 @@ pub(in crate::device) fn dispatch() -> Result<()> {
         });
         return result;
     }
+    let begin = now();
+    let operation = args
+        .first()
+        .map(String::as_str)
+        .filter(|v| {
+            matches!(
+                *v,
+                "status"
+                    | "enable"
+                    | "disable"
+                    | "install"
+                    | "uninstall"
+                    | "sound"
+                    | "syslog"
+                    | "receipt"
+                    | "support"
+                    | "trace"
+            )
+        })
+        .unwrap_or("other");
     match manage(&args) {
-        Ok(data) => report(&data),
+        Ok(data) => {
+            let phase = data["state"].as_str().unwrap_or("ok");
+            let policy = data["mode"].as_str().unwrap_or("none");
+            syslog::detail(
+                "manager",
+                format_args!(
+                    "action={operation} phase={phase} policy={policy} elapsed_ms={}",
+                    now().saturating_sub(begin) / 1000
+                ),
+            );
+            report(&data)
+        }
         Err(reason) => {
+            syslog::reason("manager_failed", reason);
             report(&json!({"ok":false,"reason":reason}))?;
             Err("management operation declined")
         }

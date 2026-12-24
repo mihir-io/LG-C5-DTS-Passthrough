@@ -1,7 +1,10 @@
 //! Active Standby can leave the HDMI clock and format unchanged. Require
 //! LG's completed power transition, stopped slots and muted outputs together.
 use super::*;
-use crate::device::launcher::trace::{record, Event};
+use crate::device::launcher::{
+    syslog,
+    trace::{record, Event},
+};
 
 fn asleep(state: &Value) -> bool {
     state["state"] == "Active Standby" && state.get("processing").is_none()
@@ -68,6 +71,20 @@ fn adjacent_cts(base: &[String; 6], next: &str) -> bool {
 fn sample(id: u64) -> std::result::Result<Sample, Option<Event>> {
     let missing = |_| Some(Event::StandbyRead);
     let power = luna("power", json!({})).map_err(missing)?;
+    let phase = match power["state"].as_str() {
+        Some("Active") => "active",
+        Some("Active Standby") => "active_standby",
+        Some("Suspend") => "suspend",
+        Some("Power Off") => "off",
+        _ => "other",
+    };
+    syslog::detail(
+        "power",
+        format_args!(
+            "state={phase} processing={}",
+            u8::from(power.get("processing").is_some())
+        ),
+    );
     if !asleep(&power) {
         let in_transition = power["state"] != "Active" || power.get("processing").is_some();
         return Err(in_transition.then_some(Event::StandbyPower));
@@ -129,7 +146,10 @@ impl Monitor {
             {
                 (start, old)
             }
-            Some((_, last, old)) => {
+            Some((start, last, old)) => {
+                let (a, b) = (&old.frame, &s.frame);
+                syslog::detail("standby_restart",format_args!("quiet_ms={} gap_ms={} owner_change={} dec_change={} out_change={} uf_change={} counters_change={} clock_change={} cts_then={} cts_now={}",
+                t.saturating_sub(start)/1000,t.saturating_sub(last)/1000,u8::from(a.owner!=b.owner),u8::from(a.decoders!=b.decoders),u8::from(a.outputs!=b.outputs||a.arc_on!=b.arc_on),u8::from(a.arc_fields!=b.arc_fields||a.optic_fields!=b.optic_fields),u8::from(old.counters!=s.counters),u8::from(a.hdmi!=b.hdmi),a.hdmi[5].parse::<u64>().unwrap_or(0),b.hdmi[5].parse::<u64>().unwrap_or(0)));
                 let reason = if t.checked_sub(last).is_none_or(|dt| dt > 2_000_000) {
                     Event::StandbyGap
                 } else if old.frame.hdmi[4..] != s.frame.hdmi[4..] {
@@ -149,6 +169,10 @@ impl Monitor {
         self.stable.set(t.saturating_sub(since) >= 2_100_000);
         if self.ready() {
             self.note(Some(Event::StandbyReady));
+            syslog::detail(
+                "quiet_proof",
+                format_args!("quiet_ms={}", t.saturating_sub(since) / 1000),
+            );
         }
         self.ready()
     }

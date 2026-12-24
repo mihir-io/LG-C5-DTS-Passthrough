@@ -46,7 +46,7 @@ pub(super) struct Frame {
 }
 impl Frame {
     pub fn input() -> Result<[String; 6]> {
-        fields(
+        let input = fields(
             &text("/proc/lgtv-driver/audio/hdmi")?,
             "",
             [
@@ -57,7 +57,9 @@ impl Frame {
                 "N",
                 "CTS",
             ],
-        )
+        )?;
+        launcher::syslog::input(&input);
+        Ok(input)
     }
     pub fn read(port: usize) -> Result<Self> {
         let begin = now();
@@ -116,7 +118,7 @@ impl Frame {
         check(owner()? == id, "changed driver mid-frame")?;
         let end = now();
         check(end - begin < 360000, "stale audio frame")?;
-        Ok(Self {
+        let f = Self {
             begin,
             end,
             owner: id,
@@ -128,7 +130,9 @@ impl Frame {
             optic_fields: json!({"mode":mode,"underflow":optical_underflow,"mix":mix}),
             edid,
             input1,
-        })
+        };
+        launcher::syslog::frame(&f);
+        Ok(f)
     }
     pub fn underflow(&self) -> Result<u64> {
         self.arc_fields["Underflow"]

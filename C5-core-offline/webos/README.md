@@ -1,6 +1,6 @@
 # DTS Passthrough for webOS
 
-Version 0.1.20 is an offline development build for **LG OLED77C5PUA, webOS 25, firmware 33.31.69**. The new package has not been installed on a TV. The latest release remains [0.1.16 with its requirements and removal steps](https://github.com/mihir-io/LG-C5-DTS-Passthrough/releases/tag/v0.1.16). This package requires a verified eARC path for automatic startup. It supports DTS core and DTS-HD Master Audio from external HDMI sources. Earlier lab tests passed DTS core over ARC and Optical. This build includes [HDMI badge support](../badges/README.md) for DTS and DTS-HD. See the [controller checks and recovery contract](../supervisor/MANAGEMENT.md).
+Version 0.1.20 is a development build for **LG OLED77C5PUA, webOS 25, firmware 33.31.69**. All 24 files of the diagnostics package matched the installation on the reference TV. Standby and wake with this build remain to be tested. The latest release remains [0.1.16 with its requirements and removal steps](https://github.com/mihir-io/LG-C5-DTS-Passthrough/releases/tag/v0.1.16). This package requires a verified eARC path for automatic startup. It supports DTS core and DTS-HD Master Audio from external HDMI sources. Earlier lab tests passed DTS core over ARC and Optical. This build includes [HDMI badge support](../badges/README.md) for DTS and DTS-HD. See the [controller checks and recovery contract](../supervisor/MANAGEMENT.md).
 
 ## Updating to 0.1.20
 
@@ -71,7 +71,7 @@ Verbose logging is off by default. It records event names and elapsed millisecon
 
 Remote logging is off by default. This development build has an administrator setting on the installed controller. The on-screen **Verbose logging** switch still controls only the short RAM history. Syslog works independently, including when verbose logging is off. No log is saved to flash.
 
-For a future installation, use a trusted LAN collector that accepts UDP syslog. The example uses a loopback listener. Substitute the collector’s numeric private IPv4 address and UDP port. These commands require the installed 0.1.20 audio software and administrator access.
+Use a trusted LAN collector that accepts UDP syslog. The example uses a loopback listener. Substitute the collector’s numeric private IPv4 address and UDP port. These commands require the installed 0.1.20 audio software and administrator access.
 
 ```sh
 ctl=/var/lib/webosbrew/c5-launcher/bin/c5-supervisor
@@ -81,7 +81,7 @@ ctl=/var/lib/webosbrew/c5-launcher/bin/c5-supervisor
 
 Status confirms local configuration only. To stop forwarding or before changing destinations, run `"$ctl" --c5-app syslog off`. The only additional saved file is the optional private destination setting, `c5-launcher/syslog.conf`. Removing the audio software also removes its setting. Entering an invalid address or disabling forwarding cannot authorize a driver start.
 
-The controller sends a short event name, process ID and boot-relative time to the chosen server. The receiving server also sees the source IP. UDP is plaintext and delivery is best effort. Each event gets one nonblocking send. Missing packets are possible, especially during shutdown. The controller never waits for a reply, retries a lost message or saves a backlog. For example, the sequence `standby_released`, `standby_ack`, `standby` indicates successful renewal. A missing event alone cannot establish a crash.
+The controller sends lifecycle events, process IDs and boot-relative times to the chosen server. Enabling forwarding also sends [detailed audio and recovery diagnostics](../supervisor/MANAGEMENT.md#detailed-diagnostics). These include input numbers, codec and clock fields, decoder and output status, driver counters, short profile fingerprints and check failures. The sender omits media titles, credentials, complete HDMI profiles and raw device logs. A new setting sends a `forwarding` event so you can verify receipt before enabling audio. The receiving server also sees the source IP. UDP is plaintext and delivery is best effort. Each event gets one nonblocking send. Missing packets are possible, especially during shutdown. The controller never waits for a reply, retries a lost message or saves a backlog. For example, the sequence `standby_released`, `standby_ack`, `standby` indicates successful renewal. A missing event alone cannot establish a crash.
 
 ### Support reports
 

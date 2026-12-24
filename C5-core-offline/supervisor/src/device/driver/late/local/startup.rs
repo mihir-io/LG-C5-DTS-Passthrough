@@ -786,6 +786,7 @@ impl Listener {
         let c = match identify(self.policy, floor, opening) {
             Ok(c) => c,
             Err(_reason) => {
+                crate::device::launcher::syslog::reason("listener_wait", _reason);
                 #[cfg(feature = "boot-lab")]
                 eprintln!("listener: {_reason}");
                 return Ok(None);
@@ -802,6 +803,19 @@ impl Listener {
                     }) => {}
             (Kind::Quiet(_), None) if self.policy == Policy::PowerOn => (),
             _ => return Ok(None),
+        }
+        match &c.0 {
+            Kind::Quiet(_) => {
+                crate::device::launcher::syslog::detail("candidate", format_args!("source=idle"))
+            }
+            Kind::Stream(r) => crate::device::launcher::syslog::detail(
+                "candidate",
+                format_args!(
+                    "source=stream codec={} rejection_age_ms={}",
+                    r.proof.sig.name,
+                    now().saturating_sub(r.proof.rejected) / 1000
+                ),
+            ),
         }
         Ok(Some(c))
     }
@@ -821,7 +835,10 @@ fn quiet_release(id: u64) -> Result<()> {
     let mut since = standby::awake();
     for _ in 0..60 {
         check(owner()? == id, "driver replaced at release")?;
-        let sample = release_sample(id).and_then(|q| Ok((q, counters()?))).ok();
+        let sample = release_sample(id)
+            .and_then(|q| Ok((q, counters()?)))
+            .inspect_err(|e| crate::device::launcher::syslog::reason("release_wait", e))
+            .ok();
         if !continuous(last.as_ref(), sample.as_ref()) {
             since = standby::awake();
         } else if standby::awake().saturating_sub(since) >= 2_100_000
@@ -929,6 +946,7 @@ impl Backend for Tv {
     fn healthy(&self, id: u64) -> Result<()> {
         check(id != 0 && owner()? == id, "lost launcher ownership")?;
         let c = counters()?;
+        crate::device::launcher::syslog::counters(&c);
         check(
             c["mode"] == 7
                 && c["selftest_passed"] == 1
@@ -954,10 +972,15 @@ impl Backend for Tv {
         self.shutdown.phase().is_some()
     }
     fn request_idle(&self, id: u64) -> bool {
-        viewer::request_close(id).is_ok()
+        viewer::request_close(id)
+            .inspect_err(|e| crate::device::launcher::syslog::reason("viewer_wait", e))
+            .is_ok()
     }
     fn can_release(&self, id: u64) -> bool {
-        active().is_ok() && release_sample(id).is_ok()
+        active().is_ok()
+            && release_sample(id)
+                .inspect_err(|e| crate::device::launcher::syslog::reason("release_wait", e))
+                .is_ok()
     }
     fn released(&self) -> Result<()> {
         check(owner()? == 0 && absent()?, "unconfirmed release")?;

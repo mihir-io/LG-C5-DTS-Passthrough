@@ -15,7 +15,7 @@ pub(super) mod app;
 pub(in crate::device) mod boot_lab;
 mod package;
 mod power;
-mod syslog;
+pub(super) mod syslog;
 pub(super) mod trace;
 use trace::Event as Milestone;
 mod state;
@@ -226,6 +226,10 @@ fn owner_loop<B: Backend>(locked: Locked, b: &B, pipe: &mut impl Wire) -> Result
     let Some(c) = disk(locked.ready())? else {
         return pipe.send("skipped");
     };
+    syslog::detail(
+        "owner_start",
+        format_args!("policy={} cycle={}", c.policy.name(), c.cycle.name()),
+    );
     pipe.send(c.policy.name())?;
     let mut profiles =
         (c.cycle == Cycle::Recurring && b.watch_profiles()).then(standalone::ProfileWatch::default);
@@ -251,6 +255,10 @@ fn owner_loop<B: Backend>(locked: Locked, b: &B, pipe: &mut impl Wire) -> Result
             _ => {
                 #[cfg(feature = "boot-lab")]
                 eprintln!("owner changed {}", now());
+                syslog::detail(
+                    "owner_retry",
+                    format_args!("reason=candidate_changed policy={}", c.policy.name()),
+                );
                 pipe.send("changed")?;
                 continue;
             }
@@ -285,6 +293,14 @@ fn owner_loop<B: Backend>(locked: Locked, b: &B, pipe: &mut impl Wire) -> Result
                 b.healthy(id)
                     .inspect_err(|_| trace::record(Milestone::HealthFailed))?;
                 let request = disk(lease.request())?;
+                syslog::detail(
+                    "owner",
+                    format_args!(
+                        "policy={} request={request:?} closed={}",
+                        c.policy.name(),
+                        u8::from(viewer_closed)
+                    ),
+                );
                 if c.cycle == Cycle::Recurring && b.standby_ready(id) {
                     parked = request == Request::Run;
                     break;
@@ -439,10 +455,20 @@ fn session(locked: Locked, config: Config, wake: startup::Wake) -> Result<Option
         return finished(g);
     }
     check(Policy::parse(&mode)? == config.policy, "policy changed")?;
+    syslog::detail(
+        "listener",
+        format_args!(
+            "policy={} cycle={}",
+            config.policy.name(),
+            config.cycle.name()
+        ),
+    );
     trace::record(Milestone::Listening);
     // Prepare the passive reader before returning to HDMI in either mode.
     // No UI failure can authorize, suppress or prolong an audio session.
-    let panel = app::badge::Panel::start().ok();
+    let panel = app::badge::Panel::start()
+        .inspect_err(|why| syslog::reason("panel_failed", why))
+        .ok();
     let mut next = 0;
     loop {
         if now() >= next {
@@ -465,6 +491,7 @@ fn session(locked: Locked, config: Config, wake: startup::Wake) -> Result<Option
         };
         #[cfg(feature = "boot-lab")]
         candidate.describe("controller");
+        let attempt = now();
         g.send(&format!("check {}", startup::Tv::ticket(&candidate)?))?;
         match g.reply(22_000)?.as_str() {
             "stopped" => return finished(g),
@@ -488,6 +515,14 @@ fn session(locked: Locked, config: Config, wake: startup::Wake) -> Result<Option
         eprintln!("active {} {id}", now());
         startup::resume(&tv, &candidate, id)?;
         trace::record(Milestone::Verified);
+        syslog::detail(
+            "activation",
+            format_args!(
+                "policy={} elapsed_ms={}",
+                config.policy.name(),
+                now().saturating_sub(attempt) / 1000
+            ),
+        );
         let resident = now();
         let mut cadence = power::Cadence::for_cycle(config.cycle);
         #[cfg(feature = "boot-lab")]
@@ -509,6 +544,10 @@ fn session(locked: Locked, config: Config, wake: startup::Wake) -> Result<Option
                     }
                 }
                 reply @ ("resident" | "draining" | "settling") => {
+                    syslog::detail(
+                        "supervision",
+                        format_args!("policy={} phase={reply}", config.policy.name()),
+                    );
                     if reply != "settling" {
                         if let Some(panel) = &panel {
                             panel.sample(if reply == "resident" { id } else { 0 });
@@ -537,8 +576,10 @@ pub(super) fn dispatch(mode: &str) -> Result<()> {
         ("--c5-launch-pair", []) => trial::bounded(Cycle::Recurring),
         #[cfg(feature = "boot-lab")]
         ("--c5-launch-test-interruption", []) => trial::interrupt(),
-        ("--c5-launch", []) => supervise(),
-        ("--c5-launch-owner", []) => owner_main(),
+        ("--c5-launch", []) => supervise().inspect_err(|e| syslog::reason("supervisor_failed", e)),
+        ("--c5-launch-owner", []) => {
+            owner_main().inspect_err(|e| syslog::reason("owner_detail_failed", e))
+        }
         ("--c5-launch-arm", [mode, cycle]) => prepare(Config::parse(mode, cycle)?, || Ok(())),
         ("--c5-launch-stop", []) => disk(store()?.signal(Request::Stop)),
         ("--c5-launch-disable", []) => disable(),

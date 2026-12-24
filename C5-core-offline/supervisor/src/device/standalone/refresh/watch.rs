@@ -2,7 +2,10 @@
 //! viewer. Reconcile from the owner's normal ticks, never from the UI,
 //! the badge process or a new service. No timer can authorize a write.
 use super::*;
-use crate::device::launcher::trace::{record, Event};
+use crate::device::launcher::{
+    syslog,
+    trace::{record, Event},
+};
 
 fn desired(o: &Output, mode: &str, resident: bool) -> Option<Offer> {
     if o.route == Route::Suspend {
@@ -367,6 +370,16 @@ fn inspect(start: u64, sig: Signal) -> Result<Review> {
         links: sig.links,
         route: &route,
     };
+    syslog::detail(
+        "route",
+        format_args!(
+            "route={:?} sink={sink} core={} hd={} confirmed={}",
+            route.route,
+            u8::from(route.core),
+            u8::from(route.hd),
+            u8::from(route.confirmed)
+        ),
+    );
     let mut changes = Vec::new();
     for port in 1..=4 {
         if port == sink || sig.links[port - 1] != 1 {
@@ -409,7 +422,8 @@ impl ProfileWatch {
     // The same owner that validates the recurring permission performs
     // the final check. An observation failure never retires the driver.
     pub(in crate::device) fn tick(&mut self, id: u64, authorized: impl Fn() -> bool) {
-        if self.review(id, authorized).is_err() {
+        if let Err(e) = self.review(id, authorized) {
+            syslog::reason("profile_wait", e);
             self.stable.invalidate();
             self.next = now() + 4_000_000;
         }
@@ -424,12 +438,36 @@ impl ProfileWatch {
                 &sig.hashes[i],
                 sig.front == (i + 1).to_string(),
             ) {
+                syslog::detail(
+                    "profile_result",
+                    format_args!("port={} result={e:?}", i + 1),
+                );
                 record(e);
             }
         }
         if self.signal.as_ref() == Some(&sig) && start < self.next {
             return Ok(());
         }
+        let tags = sig
+            .hashes
+            .each_ref()
+            .map(|h| h.get(..12).unwrap_or("unknown"));
+        syslog::detail(
+            "profiles",
+            format_args!(
+                "front={} links={}{}{}{} edid1={} edid2={} edid3={} edid4={} driver={}",
+                sig.front,
+                sig.links[0],
+                sig.links[1],
+                sig.links[2],
+                sig.links[3],
+                tags[0],
+                tags[1],
+                tags[2],
+                tags[3],
+                u8::from(id != 0)
+            ),
+        );
         self.signal = Some(sig.clone());
         // Read all service rows on a physical change, and periodically for
         // settings changes which did not affect a link or EDID.
@@ -469,6 +507,10 @@ impl ProfileWatch {
         for a in &review.changes {
             let frame = Frame::read(a.port)?;
             if !safe_input(&frame, &sig.front, a.port) {
+                syslog::detail(
+                    "profile_deferred",
+                    format_args!("port={} reason=busy", a.port),
+                );
                 self.next = start + 2_000_000;
                 continue;
             }
@@ -490,6 +532,15 @@ impl ProfileWatch {
             }
             self.stable.invalidate();
             self.next = 0;
+            syslog::detail(
+                "profile_repair",
+                format_args!(
+                    "port={} builtin={} route={:?}",
+                    a.port,
+                    u8::from(a.builtin),
+                    review.route
+                ),
+            );
             record(Event::ProfileRequested);
             // A reply does not prove publication. Read back the exact
             // predicted hardware image on subsequent ticks, including

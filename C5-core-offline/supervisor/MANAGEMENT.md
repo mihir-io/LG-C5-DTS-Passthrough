@@ -435,7 +435,7 @@ The native suite passed 241 unit tests and seven example tests. ARM emulation pa
 
 ## Version 0.1.20 standby and remote diagnostics
 
-**Offline development build.** The release pair uses the existing kernel module. There was no installation, power cycle or setting change on a C5 during this validation.
+**Development build.** The enhanced diagnostics package reuses the existing kernel module. All 24 IPK payloads matched after installation on the reference C5. The live standby and wake checks are still pending.
 
 ### Decision and timing
 
@@ -460,12 +460,30 @@ The [optional syslog sender](src/device/launcher/syslog.rs) uses RFC 5424 messag
 | `owner_failed`, `refused` | The owner loop or application worker returned an error |
 | `boot_unconfirmed` | An active request had an unrenewed spent permission on startup. It does not identify why the previous run ended. |
 
+#### Detailed diagnostics
+
+The enhanced 0.1.20 sender uses the same input for events and state changes. The RFC 5424 application name is `c5-dts`. The message ID names the event. After `uptime_ms`, detail records include a version, a per-process detail sequence and space-separated key/value fields. The original short milestones still work with the same listener. Parsers should preserve empty RFC 5424 hostname and timestamp fields as NILVALUE. Keep the raw packet on the collector for comparison if it treats the PID as the sender.
+
+| Detail | How to read it |
+| --- | --- |
+| `forwarding`, `manager`, `manager_failed` | Destination set, management action and resulting phase, policy, elapsed milliseconds or static reason |
+| `listener`, `listener_wait`, `candidate`, `activation` | Loading mode, checks holding up a candidate, rejection age and time from controller ticket to verification. This timing excludes receiver lock. |
+| `hdmi` | Connected flag, audio present, codec, sample rate, HDMI N and CTS |
+| `audio` | Slots 0 and 1 list connection, start, mute, current codec, source channels and open state. ARC lists open, connected, mute, output codec, type and channels. eARC lists on/off, type and channels. Optical lists open, connected, light, mute, output codec, type, channels and rate. See also underflows, optical mode and mix. |
+| `passthrough`, `passthrough_wait` | HDMI port, codec, eARC codec type and channel count, ARC underflows or an unconfirmed badge observation. This cannot establish audible sound. |
+| `profiles`, `route`, `profile_*` | Foreground category, four cable levels and 12-character EDID hash prefixes, route, return port, receiver support and repair decisions. A request alone does not establish success. |
+| `driver_stats`, `owner`, `supervision` | Numeric hook counters, self-test and registration status, disable veto, release and owner phase |
+| `power`, `standby_restart`, `quiet_proof` | Power state, elapsed quiet time, sample gap, fields that changed, CTS comparison and completion of the quiet interval |
+| `*_failed`, `*_wait` | Static reason from the corresponding guard or observer. A wait can be normal while a source negotiates. |
+
+Readings reuse existing observations and never select a route or authorize a load. The sender filters detail fields and bounds the payload. Each thread suppresses detail bursts within 100 ms for the same topic and repeats identical detail only on an observation at least 30 seconds later. Short milestones are independent of that filter. Detail sequences cover generated detail packets only. There is no replay queue. The receiver should index only known keys from recognized packets. Syslog forwarding is independent of the optional on-TV RAM trace.
+
 Packets can be lost or reordered. Use the sender uptime and process ID alongside collector timestamps. A power cut or abrupt process exit can preclude the final message. There is no persistent on-TV event history. The existing opt-in RAM capture now exports the full set of typed profile and standby events through the QR report.
 
 ### Offline validation
 
-* Native Rust passed 249 unit tests and seven example tests. ARM emulation passed 246 unit tests and seven example tests. The boot lab passed 249 unit tests and ten example tests. Formatting and Clippy passed. The package passed bridge and ARM pair checks and 448 UI assertions, including QR round trips with the new event names.
-* The native and ARM release builds produced identical decisions for 2,249 observations from 19 ARC and eARC recordings. Each stopped on the intended observation in 34 injected faults.
+* The detailed diagnostics build passed 252 native unit tests and seven example tests. ARM emulation passed 249 unit tests and seven example tests. The boot lab passed 252 unit tests and ten example tests. Formatting, Clippy, the native bridge and the ARM pair checks passed. The UI files were identical to the earlier package that passed 448 UI assertions, including QR round trips with the new event names.
+* Before the detailed fields were added, native and ARM release builds produced identical decisions for 2,249 observations from 19 ARC and eARC recordings. Each stopped on the intended observation in 34 injected faults.
 * Four earlier standby captures supplied HDMI data, decoder rows, output flags and underflows. Unrecorded fields used quiet fixtures. These projections met the quiet requirement 2.24 to 2.33 seconds after the first quiet sample. Injected unmute and changing counters blocked all four. A change from zero CTS to one was rejected. This replay cannot establish actual wake time or speedup on a C5.
 * A simulated client tested terminal delivery and disconnect. The loopback collector went offline and returned without receiving a backlog. The launcher simulator exercised both startup modes and both DTS formats with an absent UDP listener and injected send failures. Clean cycles rearmed, playback survived logging failures, and failed release, health or acknowledgement tests denied three subsequent starts each. An invalid or linked configuration could not alter the permission. No external syslog destination was configured.
 * Live checks remain for the firmware's subscription responses, standby scheduling, the real network path during shutdown and both wake modes. The earlier unexplained shutdowns cannot be attributed to a specific cause from these tests.

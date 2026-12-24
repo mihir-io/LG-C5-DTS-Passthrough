@@ -63,11 +63,29 @@ pub(super) fn read(id: u64) -> Result<Reading> {
         text("/proc/lgtv-driver/audio/adec.p0")?,
         text("/proc/lgtv-driver/audio/adec.p1")?,
     ];
-    let value = choose(mode, &slots, &text("/proc/lgtv-driver/audio/sndout")?)?;
+    let output = text("/proc/lgtv-driver/audio/sndout")?;
+    let value = choose(mode, &slots, &output)
+        .inspect_err(|reason| syslog::reason("passthrough_wait", reason))?;
     check(
         owner()? == id && input_format(&Frame::input()?) == Some(mode),
         "changed stream",
     )?;
+    if let (Ok([underflow]), Ok([channels, kind])) = (
+        crate::device::audio::fields(&output, "[ARC]", ["Underflow"]),
+        crate::device::audio::fields(&output, "[EARC]", ["Channel_num", "Codec_type"]),
+    ) {
+        syslog::detail(
+            "passthrough",
+            format_args!(
+                "port={} codec={} route=Earc arc_uf={} earc={},{}",
+                value.socket,
+                value.mode,
+                underflow.parse::<u64>().unwrap_or(0),
+                kind.parse::<u32>().unwrap_or(0),
+                channels.parse::<u32>().unwrap_or(0)
+            ),
+        );
+    }
     Ok(value)
 }
 
