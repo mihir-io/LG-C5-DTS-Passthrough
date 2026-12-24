@@ -1,7 +1,7 @@
 //! The app and the recurring owner can repair source offers. Only foreground
 //! restoration can pulse the return port, last, under a recovery record.
 use super::*;
-use crate::device::launcher::Locked;
+use crate::device::launcher::{syslog, Locked};
 mod return_audio;
 mod watch;
 pub(in crate::device) use watch::ProfileWatch;
@@ -212,6 +212,17 @@ fn send_profile(a: &Action, enable: bool) -> Result<()> {
         json!({"earc_audio":a.edit.target,"hpd_reset":true})
     }
     .to_string();
+    syslog::detail(
+        "profile_request",
+        format_args!(
+            "port={} sink={} enable={} before={:.12} target={:.12}",
+            a.port,
+            a.sink,
+            u8::from(enable),
+            a.edit.before,
+            a.edit.after
+        ),
+    );
     let result = luna(
         "publish",
         json!({"id":format!("HDMI_{}",a.port),"values":values}),
@@ -220,11 +231,26 @@ fn send_profile(a: &Action, enable: bool) -> Result<()> {
     // image and never send a second pulse to compensate for a lost reply.
     let end = now() + 3_000_000;
     loop {
-        let digest = edid(a.port)?;
-        if digest == a.edit.after {
+        // A hotplug can briefly make the extension blocks unreadable.
+        // Only the exact proposed image is proof that the request landed.
+        let current = edid(a.port);
+        let seen = current.as_deref().unwrap_or("unreadable");
+        syslog::detail(
+            "profile_readback",
+            format_args!(
+                "port={} reply={} seen={:.12} target={:.12}",
+                a.port,
+                u8::from(result.is_ok()),
+                seen,
+                a.edit.after
+            ),
+        );
+        if seen == a.edit.after {
             return context(enable);
         }
-        check(digest == a.edit.before, "unexpected HDMI readback")?;
+        if enable && seen != a.edit.before {
+            return Err("unexpected HDMI readback");
+        }
         if now() >= end {
             return result.and(Err("HDMI refresh not confirmed"));
         }
@@ -261,7 +287,18 @@ fn verify_offers(
     let mut hashes = [const { String::new() }; 4];
     for (index, target) in expected.iter().enumerate() {
         let port = index + 1;
-        hashes[index] = stock_digest(port, &read(port)?, target)?;
+        let data = read(port)?;
+        hashes[index] = stock_digest(port, &data, target).inspect_err(|e| {
+            syslog::detail(
+                "restore_port",
+                format_args!(
+                    "port={port} seen={:.12} expected={:.12}",
+                    sha(&data),
+                    target.as_deref().unwrap_or("stock")
+                ),
+            );
+            syslog::reason("restore_wait", e);
+        })?;
     }
     Ok(hashes)
 }
@@ -286,6 +323,25 @@ pub(in crate::device) fn restore_installed(lock: &Locked) -> Result<()> {
     refresh_installed(Some(lock))
 }
 
+// A source may republish an old offer while another input reconnects.
+// A second pulse requires a previously *verified* write, the same exact
+// stale image, matching route and a fresh stable plan. A missing reply
+// alone never permits a retry. The return port uses its own receipt.
+#[derive(Default)]
+struct Writes([Option<(Action, bool)>; 4]);
+impl Writes {
+    fn allow(&self, a: &Action, enable: bool) -> bool {
+        match &self.0[a.port - 1] {
+            None => true,
+            Some((prior, repeated)) => !enable && !*repeated && a.port != a.sink && prior == a,
+        }
+    }
+    fn verified(&mut self, a: &Action) {
+        let slot = &mut self.0[a.port - 1];
+        *slot = Some((a.clone(), slot.is_some()));
+    }
+}
+
 fn refresh_installed(restore: Option<&Locked>) -> Result<()> {
     let enable = restore.is_none();
     // Restoring configd is distinct from repairing an already published
@@ -300,23 +356,43 @@ fn refresh_installed(restore: Option<&Locked>) -> Result<()> {
         check(foreground()? == "manager", "HDMI restoration pending")?;
     }
     let mut stable = Tracker::default();
+    let mut writes = Writes::default();
     let deadline = now() + 13_000_000;
     while now() < deadline {
-        let p = read_plan(enable)?;
+        let p = match read_plan(enable) {
+            Ok(p) => p,
+            Err(e) if !enable => {
+                // Drop all evidence across a failed or inconsistent read.
+                // A changed owner, menu foreground or model stops the job.
+                context(false)?;
+                syslog::reason("restore_plan_wait", e);
+                stable = Tracker::default();
+                sleep(240);
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
         if !stable.see(now(), p.clone()) {
             sleep(240);
             continue;
         }
         let Some(a) = p.changes.first() else {
             let Some(lock) = restore else { return Ok(()) };
-            return return_audio::complete(lock, completed);
+            // The manager's control records can go clean before the actual
+            // EDIDs. Re-sample the hardware and re-plan the remaining ports.
+            match return_audio::complete(lock, completed.clone()) {
+                Err("HDMI restoration pending") => {
+                    context(false)?;
+                    stable = Tracker::default();
+                    sleep(240);
+                    continue;
+                }
+                result => return result,
+            }
         };
-        check(
-            completed[a.port - 1].is_none(),
-            "HDMI reverted after refresh",
-        )?;
         if a.port == a.sink {
             let lock = restore.ok_or("return port during enable")?;
+            check(completed[a.port - 1].is_none(), "return port reverted")?;
             for (idx, target) in completed.iter().enumerate() {
                 if idx + 1 != a.port {
                     stock_digest(idx + 1, &image(idx + 1)?, target)?;
@@ -324,9 +400,23 @@ fn refresh_installed(restore: Option<&Locked>) -> Result<()> {
             }
             return return_audio::restore(lock, a, completed);
         }
-        publish(a, enable)?;
-        completed[a.port - 1] = Some(a.edit.after.clone());
+        check(writes.allow(a, enable), "HDMI reverted after refresh")?;
+        match publish(a, enable) {
+            Ok(()) => {
+                writes.verified(a);
+                completed[a.port - 1] = Some(a.edit.after.clone());
+            }
+            Err("HDMI refresh preimage changed") if !enable => {
+                // Nothing was sent. A new plan must pass the full guard.
+                syslog::reason("restore_wait", "source changed before publish");
+            }
+            Err(e) => return Err(e),
+        }
         stable = Tracker::default();
+    }
+    if let Some(lock) = restore {
+        context(false)?;
+        return return_audio::complete(lock, completed);
     }
     Err("HDMI refresh did not settle")
 }

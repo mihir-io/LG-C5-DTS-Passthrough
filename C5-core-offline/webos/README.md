@@ -1,14 +1,14 @@
 # DTS Passthrough for webOS
 
-Version 0.1.20 is a development build for **LG OLED77C5PUA, webOS 25, firmware 33.31.69**. All 24 files of the diagnostics package matched the installation on the reference TV. Standby and wake with this build remain to be tested. The latest release remains [0.1.16 with its requirements and removal steps](https://github.com/mihir-io/LG-C5-DTS-Passthrough/releases/tag/v0.1.16). This package requires a verified eARC path for automatic startup. It supports DTS core and DTS-HD Master Audio from external HDMI sources. Earlier lab tests passed DTS core over ARC and Optical. This build includes [HDMI badge support](../badges/README.md) for DTS and DTS-HD. See the [controller checks and recovery contract](../supervisor/MANAGEMENT.md).
+Version 0.1.21 is a development build for **LG OLED77C5PUA, webOS 25, firmware 33.31.69**. All 24 installed files matched the package. Both startup modes passed short standby and wake tests on the reference TV. The latest release remains [0.1.16 with its requirements and removal steps](https://github.com/mihir-io/LG-C5-DTS-Passthrough/releases/tag/v0.1.16). This package requires a verified eARC path for automatic startup. It supports DTS core and DTS-HD Master Audio from external HDMI sources. Earlier lab tests passed DTS core over ARC and Optical. This build includes [HDMI badge support](../badges/README.md) for DTS and DTS-HD. See the [controller checks and recovery contract](../supervisor/MANAGEMENT.md).
 
-## Updating to 0.1.20
+## Updating to 0.1.21
 
-Stop playback and keep the receiver/soundbar powered. The controller changed in 0.1.20. If the previous version cannot restore the TV, keep the installed audio files and receipt, update the app package and grant access if prompted. Use **Restore options** to finish removing the previous audio software. Then install the new audio software from Overview.
+Stop playback and keep the receiver/soundbar powered. The controller changed in 0.1.21. If the previous version cannot restore the TV, keep the installed audio files and receipt, update the app package and grant access if prompted. Use **Restore options** to finish removing the previous audio software. Then install the new audio software from Overview.
 
 ### If restoration gets stuck
 
-The driver can be off while an HDMI input still tells sources it supports DTS. Even a powered-down source can leave that profile behind. In 0.1.19, **Retry restore** and **Restore TV and uninstall** can repair a recognized profile on an idle Bitstream input while the app is open and the original eARC connection is active. Leave the receiver/soundbar on. HDMI and eARC may reconnect briefly. The app still checks every input and keeps the installation receipt if any check fails. See [the restore tests and limitations](../supervisor/MANAGEMENT.md#version-0119-restoring-unpowered-inputs).
+The driver can be off while an HDMI input still tells sources it supports DTS. Even a powered-down source can leave that profile behind. Since 0.1.19, **Retry restore** and **Restore TV and uninstall** can repair a recognized profile on an idle Bitstream input while the app is open and the original eARC connection is active. Leave the receiver/soundbar on. HDMI and eARC may reconnect briefly. Keep the app open during this step. Version 0.1.21 rechecks transient mismatches and can repair a profile that LG published again. The app checks every input and keeps the installation receipt if restoration fails. See [the restore tests and limitations](../supervisor/MANAGEMENT.md#version-0119-restoring-unpowered-inputs).
 
 ## Moving from 0.1.7
 
@@ -50,7 +50,7 @@ A source can keep its HDMI clock active after playback stops. The [release check
 
 ## Standby and recovery
 
-Version 0.1.20 listens for power notifications while the driver runs in either startup mode. If the subscription is unavailable, the controller continues polling. A notification can bring a check forward. Only verified quiet hardware, a successful driver release and an independent acknowledgement allow the next automatic start. After an incomplete shutdown the app may still require recovery. See [offline validation and limits](../supervisor/MANAGEMENT.md#version-0120-standby-and-remote-diagnostics).
+Version 0.1.21 listens for power notifications while the driver runs in either startup mode. If the subscription is unavailable, the controller continues polling. A notification can bring a check forward. Only verified quiet hardware, a successful driver release and an independent acknowledgement allow the next automatic start. After an incomplete shutdown the app may still require recovery. A stopped input can stay open while another input is in use. The supervisor now checks both decoders and the hardware mute state. It still requires a minimum of 2.1 seconds of consistent observations before standby release. See [timing, remaining limits and C5 tests](../supervisor/MANAGEMENT.md#version-0121-recovery-and-field-tests).
 
 ## Diagnostics and privacy
 
@@ -71,7 +71,7 @@ Verbose logging is off by default. It records event names and elapsed millisecon
 
 Remote logging is off by default. This development build has an administrator setting on the installed controller. The on-screen **Verbose logging** switch still controls only the short RAM history. Syslog works independently, including when verbose logging is off. No log is saved to flash.
 
-Use a trusted LAN collector that accepts UDP syslog. The example uses a loopback listener. Substitute the collector’s numeric private IPv4 address and UDP port. These commands require the installed 0.1.20 audio software and administrator access.
+Use a trusted LAN collector that accepts UDP syslog. The example uses a loopback listener. Substitute the collector’s numeric private IPv4 address and UDP port. These commands require the installed 0.1.21 audio software and administrator access.
 
 ```sh
 ctl=/var/lib/webosbrew/c5-launcher/bin/c5-supervisor

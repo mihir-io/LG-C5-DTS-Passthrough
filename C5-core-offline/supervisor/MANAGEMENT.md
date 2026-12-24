@@ -487,3 +487,41 @@ Packets can be lost or reordered. Use the sender uptime and process ID alongside
 * Four earlier standby captures supplied HDMI data, decoder rows, output flags and underflows. Unrecorded fields used quiet fixtures. These projections met the quiet requirement 2.24 to 2.33 seconds after the first quiet sample. Injected unmute and changing counters blocked all four. A change from zero CTS to one was rejected. This replay cannot establish actual wake time or speedup on a C5.
 * A simulated client tested terminal delivery and disconnect. The loopback collector went offline and returned without receiving a backlog. The launcher simulator exercised both startup modes and both DTS formats with an absent UDP listener and injected send failures. Clean cycles rearmed, playback survived logging failures, and failed release, health or acknowledgement tests denied three subsequent starts each. An invalid or linked configuration could not alter the permission. No external syslog destination was configured.
 * Live checks remain for the firmware's subscription responses, standby scheduling, the real network path during shutdown and both wake modes. The earlier unexplained shutdowns cannot be attributed to a specific cause from these tests.
+
+## Version 0.1.21 recovery and field tests
+
+### Loading after a rejected stream
+
+On 0.1.20, DTS-HD MA could fail as the first track and work after DTS core. The failed case reached the listener and the kernel diagnostic. The old test also required a particular combination of earlier PCM, an encoder allocation and a pipeline flag. That combination can vary while the hardware is idle.
+
+The [renderer audit](src/device/driver/idle.rs) now checks both decoder states, ownership of the selected renderer, its peer, the output path, the return clock and active PCM bypass. Encoder allocation alone gives no evidence of activity. A nonzero encoder pointer must be distinct from the renderer, mixer and output. The earlier PCM state and pipeline bit are recorded in `renderer_audit`. The audit still requires a verified rejected DTS request and known firmware structures. A malformed, aliased, active or changing path must fail. This change grants no permission to load on a different firmware.
+
+### A stopped input left open
+
+The TV can keep one decoder open with a DTS request and its mute flag clear after the source stops. A second input may have a stopped, muted PCM decoder. On the reference C5 this survived a change of input and a short standby.
+
+* On a disable or mode change, the app can ask webOS to close the uniquely identified inactive viewer. The [viewer check](src/device/driver/late/local/startup/viewer.rs) rechecks both slots. Closing the viewer does not grant permission to unload.
+* During completed Active Standby the [shutdown monitor](src/device/driver/late/local/startup/shutdown.rs) can accept one cached request after rereading the decoder rows. It requires stopped decoding, no active source format or rate on the cached slot, a closed or distinct stopped and muted peer, an inactive optical path and a muted return output with no channels. Any change in the observed requests invalidates the sample.
+* The power notification prompts an observation. The existing minimum of 2.1 seconds of consistent observations still gates release. Two seconds between readings is the maximum gap. A one-count variation around the original valid CTS baseline is allowed. Accumulating changes cannot move that baseline. These checks can still miss a short shutdown. A single "stopped" reading is insufficient evidence of settled hardware.
+* The final sample, verified driver removal, peer acknowledgement and enabled receipt are separate prerequisites for renewing automatic startup. The boot failsafe is unchanged. Replacing the minimum interval would require evidence that the last in-flight audio operation has finished. The post-release acknowledgement alone arrives too late to establish that fact before removal.
+
+### HDMI restoration
+
+The [foreground restore](src/device/standalone/refresh.rs) re-reads the actual HDMI profiles after LG refreshes its model. A transient read error or an empty plan with a stale profile triggers another check within the bounded planning window. Repeating a source refresh requires a verified earlier write and the same original bytes and route. A missing reply alone cannot justify another write. The return port has its own recovery receipt and runs last. Completion still requires all four inputs to verify.
+
+Remote diagnostics include `renderer_audit`, `standby_cached`, `viewer_close`, `restore_wait`, `restore_port`, `profile_request` and `profile_readback`. A pending profile can surface as `owner_detail_failed`, `worker_failed` and `refused` while the foreground app still owns the remaining repair. Look for the final manager phase and independently read the model and input profiles. A warning by itself does not establish a crash or a completed restore.
+
+### Reference C5 on 33.31.69
+
+The automated tests used the webOS app and a paired remote. They used silent HDMI fixtures and the C5's decoder and eARC transmitter status. Times are from the controller's activation records. They exclude external receiver lock and are not end-to-end listening measurements.
+
+| Scenario | Result |
+| --- | --- |
+| Fresh First DTS stream with DTS-HD MA | Passed in 6.968 s. The diagnostic saw the encoder allocated, pipeline set and no earlier PCM stop. |
+| First DTS stream after short standby | The listener returned on PCM with the driver unloaded. DTS-HD MA passed in 6.954 s as the first encoded track, followed by DTS core. |
+| Standby with a stale DTS request on a second input | The supervisor waited for output mute, logged a cached slot, verified 2.266 s of quiet hardware and rearmed. After wake a new core stream started the driver. |
+| Mode change with two stopped viewers | webOS closed the retained viewer. The app restored the profiles and enabled At power on without manual intervention. |
+| At power on after short standby | The controller returned on wake. A fresh PCM stream established a usable audio path. Activation took 3.057 s, followed by successful DTS-HD MA and core passthrough. |
+| Disable from the app | The app completed the pending HDMI repair. The driver was absent, the model was `TrueHD` and all four profiles matched the stock baseline with valid checksums. |
+
+These were three short standby cycles under the same kernel. The DSP reset count stayed at zero. Cold boot, a shutdown that ends before the quiet interval, and overnight standby remain separate cases. The kernel module was unchanged. The test run passed 262 native tests, 259 ARM emulator tests, 264 boot-lab tests and 448 packaged UI assertions.

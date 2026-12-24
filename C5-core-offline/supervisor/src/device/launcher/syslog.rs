@@ -208,7 +208,7 @@ fn verbose_packet(topic: &'static str, body: &str, at: u64) -> Option<String> {
     let level = if topic.ends_with("_failed") { 132 } else { 134 };
     let seq = SEQUENCE.fetch_add(1, Ordering::Relaxed);
     Some(format!(
-        "<{level}>1 - - c5-dts {} {topic} - uptime_ms={} ver=0.1.20 seq={seq} {body}",
+        "<{level}>1 - - c5-dts {} {topic} - uptime_ms={} ver=0.1.21 seq={seq} {body}",
         std::process::id(),
         at / 1000
     ))
@@ -306,7 +306,7 @@ mod detail_tests {
         let v = verbose_packet("shutdown_failed", "reason=not_quiet delta_ms=22", 31230).unwrap();
         assert!(
             v.starts_with("<132>1 - - c5-dts ")
-                && v.contains("shutdown_failed - uptime_ms=31 ver=0.1.20 seq=")
+                && v.contains("shutdown_failed - uptime_ms=31 ver=0.1.21 seq=")
         );
         for s in [
             "",

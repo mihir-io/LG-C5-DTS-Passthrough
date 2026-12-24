@@ -263,6 +263,38 @@ fn restore_reads_every_socket_even_when_nothing_is_eligible() {
 }
 
 #[test]
+fn replay_verified_source_republication_and_late_convergence() {
+    for port in 1..=4 {
+        let sink = port % 4 + 1;
+        let stale = edid::fixture(port, 128, DTS);
+        let a = trial(port, sink, &stale, STOCK, false, "")
+            .unwrap()
+            .unwrap();
+        let mut writes = Writes::default();
+        assert!(writes.allow(&a, false));
+        writes.verified(&a);
+        assert!(!writes.allow(&a, true));
+        let mut other = a.clone();
+        other.source_level = 0;
+        assert!(!writes.allow(&other, false));
+        other = a.clone();
+        other.sink = port;
+        assert!(!writes.allow(&other, false));
+        other = a.clone();
+        other.edit.before = "another image".into();
+        assert!(!writes.allow(&other, false));
+        let stock = edid::build(port, &stale, Offer::Stock).unwrap().1;
+        let expected = Some(a.edit.after.clone());
+        assert!(stock_digest(port, &stale, &expected).is_err());
+        assert!(stock_digest(port, &stock[..90], &expected).is_err());
+        assert!(stock_digest(port, &stock, &expected).is_ok());
+        assert!(writes.allow(&a, false));
+        writes.verified(&a);
+        assert!(!writes.allow(&a, false));
+    }
+}
+
+#[test]
 fn restore_all_live_offers_and_verify_full_images_before_completion() {
     for sink in 1..=4 {
         for mask in 0..16 {

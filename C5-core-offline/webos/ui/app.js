@@ -4,7 +4,7 @@
   const app=$('app'), modal=$('modal'), live=$('live');
   const labels={overview:'Overview',startup:'Startup',diagnostics:'Diagnostics',manage:'Manage',about:'About'};
   const modes={powerOn:'At power on',firstStream:'First DTS stream'};
-  const version='0.1.20';
+  const version='0.1.21';
   const formats='Pass DTS core over eARC, ARC or Optical.\nDTS-HD Master Audio requires eARC.';
   const escape=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const safeMode=mode=>mode==='first-stream'?'firstStream':'powerOn';

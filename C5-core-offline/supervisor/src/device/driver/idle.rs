@@ -192,7 +192,7 @@ pub(super) fn rejected_proof(
 fn sole_renderer(rows: &[&str], slot: usize, codec: u32, after_pcm: bool) -> Result<()> {
     check(slot < 2, "invalid renderer index")?;
     let layout = one(rows, "decoded LG layout; ")?;
-    let present = |name: &str| -> Result<bool> {
+    let field = |name: &str| -> Result<&str> {
         let mut fields = layout.split_ascii_whitespace().filter_map(|v| {
             let (k, value) = v.split_once('=')?;
             (k == name).then_some(value)
@@ -204,8 +204,9 @@ fn sole_renderer(rows: &[&str], slot: usize, codec: u32, after_pcm: bool) -> Res
                 && ptr.bytes().all(|b| b.is_ascii_hexdigit()),
             "invalid layout field",
         )?;
-        Ok(ptr != "0000000000000000")
+        Ok(ptr)
     };
+    let present = |name: &str| Ok::<_, &'static str>(field(name)? != "0000000000000000");
     check(
         present("output3")? && present("mixer0")?,
         "missing output graph",
@@ -229,22 +230,46 @@ fn sole_renderer(rows: &[&str], slot: usize, codec: u32, after_pcm: bool) -> Res
         )?;
     }
     let render = one(rows, &format!("renderer{slot} head="))?;
-    // The pipeline flag can remain set for HD after PCM. PCM bypass
-    // must still be off. Check the encoder and both hardware stop flags
-    // independently of the stream identity.
-    let pipeline = render.ends_with(" bypass-pipeline=1 pcm-bypass=0");
-    let qualified = match codec {
-        48 => pipeline,
-        51 => {
-            render.ends_with(" bypass-pipeline=0 pcm-bypass=0")
-                || (after_pcm && pipeline && !present("encoder3")?)
+    // After a failed start, the chosen bypass path and an allocated
+    // encoder describe routing, not activity. Either can survive a
+    // format change or wake. Validate the stopped hardware above and
+    // the output independently, regardless of the last source codec.
+    let flag = |name: &str| -> Result<bool> {
+        let mut values = render
+            .split_ascii_whitespace()
+            .filter_map(|s| s.strip_prefix(name));
+        match (values.next(), values.next()) {
+            (Some("0"), None) => Ok(false),
+            (Some("1"), None) => Ok(true),
+            _ => Err("invalid renderer flag"),
         }
-        _ => false,
     };
+    let pipeline = flag("bypass-pipeline=")?;
+    let pcm = flag("pcm-bypass=")?;
+    let encoder = field("encoder3")?;
+    let allocated = present("encoder3")?;
+    if allocated {
+        check(
+            encoder != field(&format!("renderer{slot}"))?
+                && encoder != field("output3")?
+                && encoder != field("mixer0")?,
+            "aliased renderer layout",
+        )?;
+    }
     let clock = one(rows, "clock3 ready=1 enabled=1 arc-callback=1 ")?;
     let output = one(rows, "output3 type=3 codec=0 channels=2 rate=48000 ")?;
+    crate::device::launcher::syslog::detail(
+        "renderer_audit",
+        format_args!(
+            "slot={slot} codec_id={codec} after_pcm={} pipeline={} pcm_bypass={} encoder={}",
+            u8::from(after_pcm),
+            u8::from(pipeline),
+            u8::from(pcm),
+            u8::from(allocated)
+        ),
+    );
     check(
-        qualified && clock.contains(" result=0 rate=48000 ") && output.contains(" on=1 edge=1 "),
+        !pcm && clock.contains(" result=0 rate=48000 ") && output.contains(" on=1 edge=1 "),
         "unexpected initial renderer path",
     )
 }
@@ -511,9 +536,29 @@ mod tests {
             let core_rows = core_report.lines().collect::<Vec<_>>();
             assert_eq!(graph_proof(&rows, ma).unwrap(), "original");
             assert_eq!(graph_proof(&core_rows, core).unwrap(), "original");
-            assert!(graph_proof(&core_rows, ma).is_err());
+            assert_eq!(graph_proof(&core_rows, ma).unwrap(), "original");
             assert_eq!(graph_proof(&core_rows, after_pcm).unwrap(), "original");
             assert_eq!(graph_proof(&rows, after_pcm).unwrap(), "original");
+            for kind in [ma, after_pcm, core, Some((slot, 48, true))] {
+                for template in [&report, &core_report] {
+                    let allocated =
+                        template.replace("encoder3=0000000000000000", "encoder3=0000000000000004");
+                    for capture in [template, &allocated] {
+                        let audit = |s: &str| graph_proof(&s.lines().collect::<Vec<_>>(), kind);
+                        assert_eq!(audit(capture).unwrap(), "original");
+                        for bad in [
+                            capture.replace("pcm-bypass=0", "pcm-bypass=1"),
+                            capture.replace("pcm-bypass=0", "pcm-bypass=1 pcm-bypass=0"),
+                            capture.replace("started@z=0", "started@z=1"),
+                            capture.replace("rate=48000", "rate=192000"),
+                            capture.replace("edge=1", "edge=0"),
+                            capture.replace("channels=2", "channels=8"),
+                        ] {
+                            assert!(audit(&bad).is_err());
+                        }
+                    }
+                }
+            }
             for bad in [
                 core_report.replace("encoder3=0000000000000000", "encoder3=0000000000000001"),
                 core_report.replace("pcm-bypass=0", "pcm-bypass=1"),
@@ -532,7 +577,6 @@ mod tests {
             .is_err());
             for other in [
                 None,
-                core,
                 Some((peer, 51, false)),
                 Some((2, 51, false)),
                 Some((slot, 0, false)),

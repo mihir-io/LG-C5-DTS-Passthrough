@@ -10,6 +10,8 @@ struct Parked {
     slot: usize,
     request: String,
     output: String,
+    peer: [String; 6],
+    peer_request: String,
 }
 
 fn target(f: &Frame, front: &str, id: u64, requests: [String; 2]) -> Option<Parked> {
@@ -29,10 +31,13 @@ fn target(f: &Frame, front: &str, id: u64, requests: [String; 2]) -> Option<Park
     }
     // The HDMI receiver can continue to carry data after the TV stops
     // consuming it. Ignore carrier labels here. Use LG's actual binding.
-    let peer = f.decoders.iter().position(|d| d == &CLOSED_SLOT)?;
-    let slot = 1 - peer;
+    let slot = match f.decoders.iter().position(|d| d == &CLOSED_SLOT) {
+        Some(peer) if requests[peer] == "UNKNOWN" => 1 - peer,
+        Some(_) => return None,
+        None => cached_slot(f, &requests)?,
+    };
     let d = &f.decoders[slot];
-    if requests[peer] != "UNKNOWN"
+    if d[1] != "0"
         || !matches!(requests[slot].as_str(), "DTS" | "DTS_HD" | "PCM")
         || !matches!(d[2].as_str(), "0" | "1")
         || d[3] != "UNKNOWN"
@@ -47,6 +52,8 @@ fn target(f: &Frame, front: &str, id: u64, requests: [String; 2]) -> Option<Park
         slot,
         request: requests[slot].clone(),
         output: f.outputs.2[3].clone(),
+        peer: f.decoders[1 - slot].clone(),
+        peer_request: requests[1 - slot].clone(),
     })
 }
 
@@ -94,6 +101,13 @@ pub(super) fn request_close(id: u64) -> Result<()> {
     )?;
     active()?;
     luna("close-input", json!({"id":name}))?;
+    crate::device::launcher::syslog::detail(
+        "viewer_close",
+        format_args!(
+            "port={} slot={} peer_open={}",
+            candidate.port, candidate.slot, candidate.peer[5]
+        ),
+    );
     Ok(())
 }
 
@@ -159,6 +173,27 @@ mod tests {
                     target(&reverse, "manager", 37, ["DTS".into(), "UNKNOWN".into()]).unwrap();
                 assert_eq!((picked.port, picked.slot), (port, 0));
             }
+        }
+    }
+    #[test]
+    fn two_stopped_viewers_identify_the_single_unmuted_binding() {
+        let (mut f, _) = super::super::tests::one_closed();
+        f.decoders[0] = ["HDMI_PORT1", "0", "1", "UNKNOWN", "2", "1"].map(String::from);
+        f.decoders[1][2] = "0".into();
+        let select = |f: &Frame| target(f, "manager", 37, ["PCM".into(), "DTS".into()]);
+        assert_eq!(select(&f).unwrap().port, 1);
+        for (i, k, v) in [
+            (0, 0, "HDMI_PORT3"),
+            (0, 2, "0"),
+            (1, 2, "1"),
+            (0, 1, "1"),
+            (1, 1, "1"),
+            (0, 3, "PCM"),
+            (1, 5, "0"),
+        ] {
+            let mut bad = f.clone();
+            bad.decoders[i][k] = v.into();
+            assert!(select(&bad).is_none());
         }
     }
     #[test]

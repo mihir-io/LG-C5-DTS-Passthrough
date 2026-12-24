@@ -33,8 +33,16 @@ fn quiet(f: &Frame, id: u64) -> bool {
         && f.outputs.3[0] == "On"
 }
 
+fn cached_standby(f: &Frame, id: u64, requests: &[String; 2]) -> Option<usize> {
+    if id == 0 || f.owner != id || f.outputs.2 != ["1", "1", "1", "PCM", "1", "0"] {
+        return None;
+    }
+    cached_slot(f, requests)
+}
+
 struct Sample {
     frame: Frame,
+    cached: Option<[String; 2]>,
     counters: crate::Stats,
 }
 
@@ -50,6 +58,7 @@ impl Sample {
             && a.arc_on == b.arc_on
             && a.arc_fields == b.arc_fields
             && a.optic_fields == b.optic_fields
+            && self.cached == next.cached
             && self.counters == next.counters
             && a.hdmi[..5] == b.hdmi[..5]
             && (a.hdmi[5] == b.hdmi[5] || adjacent_cts(&a.hdmi, &b.hdmi[5]))
@@ -103,14 +112,38 @@ fn sample(id: u64) -> std::result::Result<Sample, Option<Event>> {
             f.outputs.1
         );
     }
-    if !quiet(&f, id) {
-        return Err(Some(Event::StandbyAudio));
-    }
+    let cached = if quiet(&f, id) {
+        None
+    } else {
+        // LG mutes the hardware output separately from each decoder.
+        // Re-read the complete source data on every sample, including
+        // the final check immediately before release.
+        let busy = |e| {
+            syslog::reason("standby_wait", e);
+            Some(Event::StandbyAudio)
+        };
+        let a = text("/proc/lgtv-driver/audio/adec.p0").map_err(missing)?;
+        let b = text("/proc/lgtv-driver/audio/adec.p1").map_err(missing)?;
+        let requests = checked_requests(&f, [&a, &b]).map_err(busy)?;
+        let Some(slot) = cached_standby(&f, id, &requests) else {
+            return Err(busy("decoder or output not quiescent"));
+        };
+        syslog::detail(
+            "standby_cached",
+            format_args!(
+                "slot={slot} request={} peer_open={}",
+                requests[slot],
+                f.decoders[1 - slot][5]
+            ),
+        );
+        Some(requests)
+    };
     f.begin = 0;
     f.end = 0;
     f.outputs.0 = 0;
     Ok(Sample {
         frame: f,
+        cached,
         counters: counters().map_err(missing)?,
     })
 }
@@ -208,6 +241,7 @@ mod tests {
         counters.insert("calls_matched".into(), 1);
         Sample {
             counters,
+            cached: None,
             frame: Frame {
                 begin: 0,
                 end: 0,
@@ -271,6 +305,48 @@ mod tests {
         let mut g = f;
         g.outputs.1[0] = "1".into();
         assert!(!quiet(&g, 73));
+    }
+    #[test]
+    fn stopped_unmuted_slot_needs_a_muted_empty_output_and_consistent_proof() {
+        let mut f = fixture().frame;
+        f.decoders[0][2] = "0".into();
+        f.decoders[0][4] = "2".into();
+        for slot in 0..2 {
+            let peer = 1 - slot;
+            let mut req = ["PCM".to_owned(), "PCM".to_owned()];
+            req[slot] = "DTS".into();
+            assert_eq!(cached_standby(&f, 73, &req), Some(slot));
+            assert!(cached_standby(&f, 74, &req).is_none());
+            for (i, k, v) in [
+                (slot, 1, "1"),
+                (peer, 1, "1"),
+                (peer, 2, "0"),
+                (slot, 3, "DTS"),
+                (peer, 3, "PCM"),
+            ] {
+                let mut bad = f.clone();
+                bad.decoders[i][k] = v.into();
+                assert!(cached_standby(&bad, 73, &req).is_none());
+            }
+            let mut bad = f.clone();
+            bad.outputs.2[2] = "0".into();
+            assert!(cached_standby(&bad, 73, &req).is_none());
+            bad = f.clone();
+            bad.outputs.3[2] = "2".into();
+            assert!(cached_standby(&bad, 73, &req).is_none());
+            bad = f.clone();
+            bad.decoders[peer] = CLOSED_SLOT.map(String::from);
+            req[peer] = "UNKNOWN".into();
+            assert_eq!(cached_standby(&bad, 73, &req), Some(slot));
+            f.decoders.swap(0, 1);
+        }
+        let mut s = fixture();
+        s.frame = f;
+        s.cached = Some(["DTS".into(), "PCM".into()]);
+        let mut t = fixture();
+        t.frame = s.frame.clone();
+        t.cached = Some(["DTS_HD".into(), "PCM".into()]);
+        assert!(!s.agrees(&t));
     }
     #[test]
     fn one_tick_dither_and_profile_republication_preserve_quiet_evidence() {

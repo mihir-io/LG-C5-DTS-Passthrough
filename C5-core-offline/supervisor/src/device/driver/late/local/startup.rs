@@ -371,6 +371,45 @@ fn checked_requests(f: &Frame, rows: [&str; 2]) -> Result<[String; 2]> {
     Ok(requests)
 }
 
+// An HDMI viewer may keep the request and mute bit from its last track.
+// The caller must first cross-check both complete decoder records. Require
+// exactly one unmuted, stopped slot, no current source or output channels,
+// and either a closed peer or a different stopped, muted HDMI binding.
+// This identifies a viewer. It cannot by itself authorize release.
+fn cached_slot(f: &Frame, requests: &[String; 2]) -> Option<usize> {
+    if f.decoders.len() != 2
+        || f.outputs.1 != ["0", "0", "0", "1", "PCM", "1", "0", "0"]
+        || f.arc_on != "0"
+        || f.outputs.2[4..] != ["1", "0"]
+        || f.outputs.3 != ["On", "1", "0"]
+    {
+        return None;
+    }
+    let port = |d: &[String; 6]| {
+        (1..=4).find(|&p| driver_index(p).is_ok_and(|i| d[0] == format!("HDMI_PORT{i}")))
+    };
+    let stopped = |d: &[String; 6]| {
+        d[1] == "0" && d[3] == "UNKNOWN" && matches!(d[4].as_str(), "0" | "2") && d[5] == "1"
+    };
+    let slot = f.decoders.iter().position(|d| stopped(d) && d[2] == "0")?;
+    let active_port = port(&f.decoders[slot])?;
+    if !matches!(requests[slot].as_str(), "DTS" | "DTS_HD" | "PCM") {
+        return None;
+    }
+    let peer = &f.decoders[1 - slot];
+    if peer == &CLOSED_SLOT {
+        return (requests[1 - slot] == "UNKNOWN").then_some(slot);
+    }
+    (stopped(peer)
+        && peer[2] == "1"
+        && port(peer)? != active_port
+        && matches!(
+            requests[1 - slot].as_str(),
+            "UNKNOWN" | "PCM" | "DTS" | "DTS_HD"
+        ))
+    .then_some(slot)
+}
+
 fn drained_frame(mut f: Frame, slot: usize, rows: [&str; 2]) -> Result<Frame> {
     let requests = checked_requests(&f, rows)?;
     let requested = requests[slot].clone();

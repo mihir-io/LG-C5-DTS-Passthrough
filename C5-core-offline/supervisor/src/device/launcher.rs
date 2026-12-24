@@ -270,7 +270,9 @@ fn owner_loop<B: Backend>(locked: Locked, b: &B, pipe: &mut impl Wire) -> Result
         eprintln!("claim {}", now());
         let authorized = || check(disk(lease.request())? == Request::Run, "startup cancelled");
         authorized()?;
-        let evidence = b.audit(&candidate)?;
+        let evidence = b
+            .audit(&candidate)
+            .inspect_err(|e| syslog::reason("audit_failed", e))?;
         trace::record(Milestone::AuditComplete);
         authorized()?;
         // The diagnostic is over. Both processes can now independently
