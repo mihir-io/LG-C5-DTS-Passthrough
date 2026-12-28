@@ -71,7 +71,12 @@ const qt=k=>'[data-key="'+k+'"]';
   const current=()=>page.evaluate(()=>document.activeElement.dataset.key);
   const click=async id=>{await page.locator(qt(id)).click();};
   const calls=()=>page.evaluate(()=>window.fixture.requested);
-  const title=async t=>{await page.waitForFunction(t=>document.querySelector('#title')?.textContent===t,t);await checkLayout();};
+  const title=async t=>{
+    // The Syslog progress dialog has the same title as the finished one.
+    await page.waitForFunction(t=>document.querySelector('#title')?.textContent===t &&
+      (t!=='Syslog'||document.querySelector('[data-key="sys-forward"]')!==null),t);
+    await checkLayout();
+  };
   const heading=async t=>{await page.waitForFunction(t=>document.querySelector('h1')?.textContent===t,t);await checkLayout();};
   const back=()=>page.evaluate(()=>document.dispatchEvent(new KeyboardEvent('keydown',{keyCode:461,bubbles:true})));
   const idle=()=>page.waitForFunction(()=>!document.querySelector('#modal .dialog'));
@@ -84,12 +89,14 @@ const qt=k=>'[data-key="'+k+'"]';
     eq(await page.locator('.about .muted').innerText(),'v'+metadata.version);
     const formats=async()=>{
       await checkBrand();
-      eq(await page.locator('.hero p').innerText(),'Pass DTS core over eARC, ARC or Optical.\nDTS-HD Master Audio requires eARC.');
+      eq(await page.locator('.hero p').innerText(),await page.evaluate(()=>fixture.state)==='loaded'
+        ?'All four HDMI inputs are checked every two seconds. The driver stays active after you close this app.'
+        :'Pass DTS core over eARC, ARC or Optical.\nDTS-HD Master Audio requires eARC.');
       eq(await page.locator(qt('formats')+' .value').innerText(),'eARC / ARC / Optical');
       await click('formats');await title('Audio outputs');
       const list=await page.locator('.dialog .datum').evaluateAll(rows=>rows.map(el=>[...el.children].map(item=>item.textContent)));
       eq(list.slice(0,3),[['HDMI eARC','DTS core and DTS-HD Master Audio'],['HDMI ARC','DTS core only'],['Optical','DTS core only']]);
-      eq((await page.locator('.dialog').innerText()).includes('Automatic startup in this version requires an eARC connection.'),true);
+      eq((await page.locator('.dialog').innerText()).includes('DTS-HD Master Audio requires eARC.'),true);
       await back();await idle();
     };
     await formats();
@@ -99,21 +106,17 @@ const qt=k=>'[data-key="'+k+'"]';
     eq(await current(),'option0');
     await back(); eq(await current(),'install');
     eq((await calls()).includes('install'),false);
-    await keys('ArrowLeft','ArrowDown','ArrowRight','ArrowDown','Enter');
-    eq(await current(),'firstStream');
-    eq(await page.getAttribute(qt('firstStream'),'aria-checked'),'true');
-    await keys('ArrowLeft','ArrowUp','ArrowRight','Enter','ArrowRight','Enter');
+    eq(await page.locator(qt('nav-startup')).count(),0);
+    await click('monitoring');await title('HDMI checks');await back();
+    await click('install');await click('option1');
     await title('Installation complete');
-    eq((await calls()).includes('firstStream'),false);
+    eq((await calls()).includes('enable'),false);
     await keys('ArrowRight','Enter');await title('Enable DTS?');
-    await keys('ArrowRight','Enter');await idle();await heading('DTS is enabled');
+    await keys('ArrowRight','Enter');await idle();await heading('DTS is on');
     const badgeCalls=async()=>(await calls()).filter(c=>c.startsWith('badgeHdmi')||c==='prepareBadges'||c==='soundRead');
     eq(await badgeCalls(),['prepareBadges']);
-    eq((await calls()).includes('firstStream'),true);
-    await click('nav-startup');await click('powerOn');await title('Change startup mode?');
-    await click('option1');await idle();
-    eq(await badgeCalls(),['prepareBadges','prepareBadges']);
-    eq((await calls()).filter(c=>['powerOn','disable','firstStream'].includes(c)),['firstStream','disable','powerOn']);
+    eq((await calls()).includes('enable'),true);
+    eq((await calls()).filter(c=>['enable','disable'].includes(c)),['enable']);
     await click('nav-manage'); await checkLayout();
     await click('receipt');await title('Installation receipt');
     eq((await page.locator('.dialog').innerText()).includes('TrueHD'),true);
@@ -122,32 +125,54 @@ const qt=k=>'[data-key="'+k+'"]';
     eq(await page.evaluate(()=>fixture.state),'disabled');
     await click('uninstall');await title('Restore TV and uninstall?');await click('option1');
     await title('Audio software removed');await back();await click('nav-overview');await heading('Ready to install');
-    console.log('Remote install, cancel, both modes, mode switch, receipt, restore and removal passed');
-    for(const mode of ['firstStream','powerOn']) {
+    console.log('Remote install, cancel, manual activation, receipt, restore and removal passed');
+    for(const reason of ['SSH startup disabled','SSH not listening','network unavailable','Homebrew startup changed']){
+      await start({state:'disabled',bootBlock:reason},1280);
+      await click('nav-manage');await checkLayout();await click('boot');await title('Start on Boot unavailable');
+      eq((await calls()).includes('bootOn'),false);await back();
+    }
+    for(const state of ['disabled','loaded']){
+      await start({state},1280);await click('nav-manage');await checkLayout();
+      await click('boot');await title('Start DTS on boot?');await checkLayout();await back();
+      eq((await calls()).includes('bootOn'),false);
+      await click('boot');await click('option1');await idle();
+      eq(await page.evaluate(()=>[fixture.startOnBoot,fixture.state]),[true,state]);
+      await click('boot');await title('Turn off Start on Boot?');await click('option1');await idle();
+      eq(await page.evaluate(()=>[fixture.startOnBoot,fixture.state]),[false,state]);
+      eq((await calls()).filter(c=>['enable','disable'].includes(c)),[]);
+    }
+    await start({state:'loaded',startOnBoot:true,bootBlock:'SSH not listening'},1280);
+    await click('nav-manage');await click('boot');await click('option1');await idle();
+    eq(await page.evaluate(()=>fixture.startOnBoot),false);
+    console.log('Homebrew opt-in, cancellation, SSH refusal and withdrawal passed');
+    for(const mode of ['enable']) {
       await start({state:'disabled',armFirst:true});
-      await click('nav-startup');await click(mode);await click('nav-overview');
       await click('enable');await title('Enable DTS?');await click('option1');await idle();
-      await heading('DTS is enabled');
+      await heading('DTS is on');
       eq((await calls()).filter(c=>[mode,'prepareBadges'].includes(c)),[mode,'prepareBadges']);
       eq(await badgeCalls(),['prepareBadges']);
-      eq(await page.evaluate(()=>fixture.state),mode==='powerOn'?'loaded':'waiting');
+      eq(await page.evaluate(()=>fixture.state),'loaded');
       eq(await page.getByText('HDMI panels refreshed',{exact:true}).count(),1);
     }
-    await start({state:'waiting',mode:'first-stream'});
+    await start({state:'recovery_required',mode:'manual',canResume:true});
+    await heading('DTS has stopped');
+    eq((await calls()).includes('enable'),false);
+    await click('enable');await click('option1');await idle();await heading('DTS is on');
+    await start({state:'waiting',mode:'manual'});
     eq(await badgeCalls(),[]);
     for(const opt of [{cached:true},{fail:'prepareBadges'}]) {
       await start({state:'disabled',...opt},1280);
       await click('enable');await title('Enable DTS?');await click('option1');await idle();
-      await heading('DTS is enabled');
+      await heading('DTS is on');
       eq(await badgeCalls(),['prepareBadges']);
-      eq((await calls()).filter(c=>['powerOn','firstStream','disable'].includes(c)),['powerOn']);
+      eq((await calls()).filter(c=>['enable','disable'].includes(c)),['enable']);
       eq(await page.getByText('For missing badges, use Refresh HDMI badges in Manage.',{exact:true}).count(),1);
       await click('nav-manage');await click('hdmiBadges');await title('Refresh HDMI badges');
       eq(await page.locator('.dialog .actions button').allTextContents(),['Cancel','HDMI 1','HDMI 3','HDMI 4']);
       await back();await idle();
       eq(await badgeCalls(),['prepareBadges','soundRead']);
     }
-    console.log('Both enable modes, no automatic input selection, partial and unavailable panel refresh passed');
+    console.log('Manual enable, no automatic input selection, partial and unavailable panel refresh passed');
     const waitPhase=async(text,request=1)=>{
       await page.waitForFunction(([text,request])=>{
         const active=document.querySelector('.restore .phase');
@@ -158,7 +183,7 @@ const qt=k=>'[data-key="'+k+'"]';
       eq(await page.locator('.phase').evaluate(e=>getComputedStyle(e).color),'rgb(255, 120, 120)');
       eq(await current(),'option0');
     };
-    await start({state:'loaded',mode:'first-stream',sameRelease:false,wait:1,waitReason:'checking'},1280);
+    await start({state:'loaded',mode:'manual',sameRelease:false,wait:1,waitReason:'checking'},1280);
     await heading('Restore the TV');eq((await calls()).includes('check'),false);
     await click('uninstall');await title('Restore TV and uninstall?');await click('option1');
     await title('Restoring your TV');await waitPhase('Checking the audio path');
@@ -168,9 +193,9 @@ const qt=k=>'[data-key="'+k+'"]';
 
     // Do not replace the modal, move the remote focus or re-announce a
     // repeated phase when a service call completes with the same reason.
-    await start({state:'loaded',mode:'power-on',wait:4,waitReason:'detaching'},1280);
+    await start({state:'loaded',mode:'manual',wait:4,waitReason:'detaching'},1280);
     await click('disable');await title('Restore HDMI setting?');
-    eq(await page.locator('.dialog').innerText().then(t=>t.includes('previous HDMI viewer')),true);
+    eq(await page.locator('.dialog').innerText().then(t=>t.includes('even during playback')),true);
     await click('option1');await title('Disabling DTS');await waitPhase('Closing the HDMI session');
     await page.evaluate(()=>{
       window.releaseView={dialog:document.querySelector('.restore'),caption:document.querySelector('.phase'),
@@ -188,9 +213,11 @@ const qt=k=>'[data-key="'+k+'"]';
     await idle();await heading('DTS is off');
     eq((await calls()).filter(c=>c==='disable').length,5);
     for(const [reason,text] of [['decoder','Waiting for playback to stop'],['power','Waiting for the TV to wake'],
-      ['unconfirmed','Waiting for audio status'],['unknown','Waiting for driver release']]) {
-      await start({state:'loaded',mode:'first-stream',wait:1,waitReason:reason});
+      ['releasing','Unloading the driver'],['referenced','Driver still in use'],
+      ['unconfirmed','Waiting for driver status'],['unknown','Waiting for driver release']]) {
+      await start({state:'loaded',mode:'manual',wait:1,waitReason:reason});
       await click('disable');await title('Restore HDMI setting?');await click('option1');await waitPhase(text);
+      if(reason!=='decoder') eq(/stop playback/i.test(await page.locator('.dialog').innerText()),false);
       if(reason==='decoder') await back();else await keys('Enter');
       await idle();await heading('Restoration pending');
       eq((await calls()).filter(c=>c==='disable').length,1);
@@ -205,7 +232,7 @@ const qt=k=>'[data-key="'+k+'"]';
       eq((await calls()).filter(c=>c==='uninstall').length,1);
       await checkLayout();
     }
-    await start({state:'restore_pending',mode:'power-on',fail:'disable',reason:'eARC restoration pending'},1280);
+    await start({state:'restore_pending',mode:'manual',fail:'disable',reason:'eARC restoration pending'},1280);
     await heading('Restoration pending');
     eq((await page.locator('.hero').innerText()).includes('driver may already be off'),true);
     await click('disable');await title('Restore HDMI setting?');
@@ -215,39 +242,38 @@ const qt=k=>'[data-key="'+k+'"]';
     eq((await calls()).filter(x=>x==='disable').length,1);
     await checkLayout();
     console.log('eARC interruption notice and incomplete route recovery passed');
-    await start({state:'spent',mode:'power-on',fail:'uninstall'});
+    await start({state:'spent',mode:'manual',fail:'uninstall'});
     await click('nav-manage');await click('uninstall');await title('Restore TV and uninstall?');
     await click('option1');await title('Couldn’t finish');
-    eq((await calls()).filter(c=>['install','firstStream','powerOn'].includes(c)).length,0);
+    eq((await calls()).filter(c=>['install','enable'].includes(c)).length,0);
     await start({root:false});await heading('Allow TV access');
     eq((await calls()).includes('elevateService'),false);
     await click('permission');await title('Allow TV access?');await click('option1');await idle();
     await heading('Ready to install');eq((await calls()).includes('install'),false);
     console.log('Prior installation, quiet retry, restore failure and access consent passed');
     for(const failures of [1,2]) {
-      await start({root:false,state:'waiting',mode:'power-on',afterMethod:'elevateService',statusFailures:failures});
+      await start({root:false,state:'waiting',mode:'manual',afterMethod:'elevateService',statusFailures:failures});
       await click('permission');await title('Allow TV access?');await click('option1');
       if(failures===2) {
         await title('Couldn’t confirm status');await checkLayout();
         eq((await page.locator('.dialog').innerText()).includes('without repeating the action'),true);
         await click('option1');
       }
-      await idle();await heading('DTS is enabled');
-      eq(await page.locator('.hero .badge').innerText(),'Waiting for HDMI');
+      await idle();await heading('Turning DTS on');
+      eq(await page.locator('.hero .badge').innerText(),'Waiting for audio hardware');
       eq((await calls()).filter(c=>c==='elevateService').length,1);
-      eq((await calls()).filter(c=>['powerOn','firstStream','install','disable','uninstall','prepareBadges'].includes(c)),[]);
+      eq((await calls()).filter(c=>['enable','install','disable','uninstall','prepareBadges'].includes(c)),[]);
     }
-    for(const mode of ['firstStream','powerOn']) {
+    for(const mode of ['enable']) {
       await start({state:'disabled',armFirst:true,afterMethod:mode,statusFailures:1});
-      await click('nav-startup');await click(mode);await click('nav-overview');
-      await click('enable');await title('Enable DTS?');await click('option1');await idle();await heading('DTS is enabled');
+      await click('enable');await title('Enable DTS?');await click('option1');await idle();await heading('DTS is on');
       eq((await calls()).filter(c=>[mode,'prepareBadges','disable'].includes(c)),[mode,'prepareBadges']);
       eq(await page.evaluate(()=>fixture.statusFailures),0);
     }
-    await start({state:'disabled',fail:'powerOn',reason:'installer busy or different filesystem'});
+    await start({state:'disabled',fail:'enable',reason:'installer busy or different filesystem'});
     await click('enable');await title('Enable DTS?');await click('option1');await title('Couldn’t finish');
     eq((await page.locator('.dialog').innerText()).includes('installer may be busy'),true);
-    eq((await calls()).filter(c=>['powerOn','prepareBadges'].includes(c)),['powerOn']);
+    eq((await calls()).filter(c=>['enable','prepareBadges'].includes(c)),['enable']);
     console.log('Transient and persistent verification errors, single grant, single activation and explicit refusal passed');
     await start({blocked:true});await heading('Setup unavailable');
     eq(await page.locator(qt('install')).count(),0);
@@ -328,7 +354,7 @@ const qt=k=>'[data-key="'+k+'"]';
       }
       await back();
     }
-    await start({state:'loaded',mode:'power-on'},1280);
+    await start({state:'loaded',mode:'manual'},1280);
     await formats();
     await click('nav-manage');await checkLayout();
     await click('hdmiBadges');await title('Refresh HDMI badges');
@@ -339,21 +365,21 @@ const qt=k=>'[data-key="'+k+'"]';
     await click('option2');await title('Reopen HDMI 3?');await click('option1');await idle();
     eq((await calls()).filter(c=>c.startsWith('badgeHdmi')),['badgeHdmi3']);
     eq(await page.evaluate(()=>fixture.writes),[]);
-    await start({state:'loaded',mode:'power-on',cached:true},1280);
+    await start({state:'loaded',mode:'manual',cached:true},1280);
     await click('nav-manage');await click('hdmiBadges');await title('Refresh HDMI badges');
     await click('option1');await title('Reopen HDMI 1?');await click('option1');await title('Couldn’t finish');
     eq((await page.locator('.dialog').innerText()).includes('read the badge data'),true);
     eq(await page.evaluate(()=>fixture.writes),[]);
-    await start({state:'waiting',mode:'first-stream',fail:'badgeHdmi4'});
+    await start({state:'waiting',mode:'manual',fail:'badgeHdmi4'});
     await click('nav-manage');await click('hdmiBadges');await title('Refresh HDMI badges');
     await click('option3');await title('Reopen HDMI 4?');await click('option1');await title('Couldn’t finish');
     await back();await idle();
     await start({state:'disabled'});
     await click('nav-manage');eq(await page.locator(qt('hdmiBadges')).count(),0);
     await click('nav-about');await click('credits');await title('Software credits');
-    for(const setup of [{filesMatch:false,state:'disabled'},{state:'disabling',mode:'first-stream'},
-      {state:'armed',mode:'first-stream'},{state:'waiting',mode:'first-stream'},{state:'recovery_required',mode:'power-on'},
-      {state:'starting_or_releasing',mode:'power-on'},{state:'loaded',mode:'first-stream'},{state:'disabled'}])
+    for(const setup of [{filesMatch:false,state:'disabled'},{state:'disabling',mode:'manual'},
+      {state:'armed',mode:'manual'},{state:'waiting',mode:'manual'},{state:'recovery_required',mode:'manual'},
+      {state:'starting_or_releasing',mode:'manual'},{state:'loaded',mode:'manual'},{state:'disabled'}])
       await start(setup,1280);
     await start({settings:{soundOutputDigital:'auto',soundOutput:'tv_speaker',eArcSupport:'off',inputAudioFormatHDMI4:'pcm'}});
     const checklist=async()=>{await page.waitForSelector('.checklist .setting');await title('TV sound checklist');};
@@ -437,6 +463,65 @@ const qt=k=>'[data-key="'+k+'"]';
       await title(setup.blocked?'Check required':'Access required');eq((await calls()).includes('soundRead'),false);eq(await writes(),[]);
     }
     console.log('TV checklist layout, all four HDMI inputs, cancellation, stale values and readback checks passed');
+    const openLog=async()=>{
+      await click('nav-diagnostics');await checkLayout();
+      await click('syslog');await title('Syslog');
+    };
+    const enterAddress=async(ip,port)=>{
+      await click('sys-endpoint');await title('Syslog destination');
+      await keys(...ip);
+      await keys('ArrowDown',...port);
+    };
+    const logState=()=>page.evaluate(()=>[fixture.syslogEndpoint,fixture.syslogEnabled,fixture.state,fixture.trace.active]);
+    await start({state:'disabled'});
+    await openLog();
+    eq(await current(),'sys-endpoint');
+    await keys('Enter');await title('Syslog destination');
+    await keys('ArrowRight','Enter','ArrowDown','Enter','ArrowRight','Enter');
+    eq(await page.locator(qt('sys-field-0')+' b').innerText(),'145');
+    await back();await title('Syslog');
+    eq((await calls()).includes('syslogSave'),false);
+    await enterAddress('8.8.8.8','514');
+    await click('option1');eq(await page.locator('.invalid').count(),1);await back();
+    await enterAddress('192.168.1.10','65536');
+    await click('option1');eq(await page.locator('.invalid').count(),1);await back();
+    eq((await calls()).includes('syslogSave'),false);
+    await enterAddress('192.168.1.10','5514');
+    await keys('ArrowDown','ArrowDown','ArrowRight','Enter');
+    await title('Syslog');
+    eq(await logState(),['192.168.1.10:5514',false,'disabled',false]);
+    eq(await current(),'sys-forward');await keys('Enter');await title('Start Syslog?');
+    await back();eq((await calls()).includes('syslogStart'),false);
+    await keys('Enter','ArrowRight','Enter');await title('Syslog');
+    eq(await page.getAttribute(qt('sys-forward'),'aria-checked'),'true');
+    eq(await logState(),['192.168.1.10:5514',true,'disabled',false]);
+    await click('sys-test');await title('Test message sent');await back();await title('Syslog');
+    await enterAddress('10.0.0.22','1234');await click('option1');await title('Switch Syslog server?');
+    await back();eq(await logState(),['192.168.1.10:5514',true,'disabled',false]);
+    await enterAddress('10.0.0.22','1234');await click('option1');await click('option1');await title('Syslog');
+    eq(await logState(),['10.0.0.22:1234',true,'disabled',false]);
+    await click('sys-forward');
+    await page.waitForSelector(qt('sys-forward')+'[aria-checked=false]');
+    eq(await logState(),['10.0.0.22:1234',false,'disabled',false]);
+    eq(await page.locator(qt('sys-test')).count(),0);
+    await back();await idle();await openLog();
+    eq(await page.locator(qt('sys-endpoint')+' .value').innerText(),'10.0.0.22:1234');
+    eq((await calls()).filter(c=>['disable','enable','verboseOn','verboseOff'].includes(c)),[]);
+    await start({state:'loaded',mode:'manual',syslogEnabled:true,syslogEndpoint:'192.168.255.254:65535',
+      trace:{active:true,events:[]},fail:'syslogTest',reason:'syslog send failed'},1280);
+    await openLog();await click('sys-test');await title('Test message failed');await back();await title('Syslog');
+    await click('sys-forward');await page.waitForSelector(qt('sys-forward')+'[aria-checked=false]');
+    eq(await logState(),['192.168.255.254:65535',false,'loaded',true]);
+    await click('sys-endpoint');await title('Syslog destination');
+    await click('sys-clear');await click('sys-digit-0');await click('sys-digit-9');
+    eq(await page.locator(qt('sys-field-0')+' b').innerText(),'1.');
+    await back();await back();await idle();
+    await start({state:'disabled',fail:'syslogStatus'});await click('nav-diagnostics');await click('syslog');await title('Check Syslog');
+    for(const [setup,heading] of [[{root:false},'Access required'],[{},'Install audio software']]){
+      await start(setup);await click('nav-diagnostics');await click('syslog');await title(heading);
+      eq((await calls()).some(c=>c.startsWith('syslog')),false);
+    }
+    console.log('Syslog save, start, stop, switching, failure handling and remote navigation passed');
     await start({},1920,false);await heading('Service unavailable');
     eq(errors,[]);
     console.log(checks+' assertions passed on the packaged UI');

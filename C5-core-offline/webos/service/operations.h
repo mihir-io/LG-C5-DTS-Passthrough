@@ -1,5 +1,5 @@
-// Every public LS2 method takes an empty object. No user-supplied strings
-// are used as arguments, commands, file names, settings or executable names.
+// All methods except destination-specific syslog requests take an empty object.
+// The bus sender, operation and argument grammar are checked before dispatch.
 #pragma once
 #include <stdbool.h>
 #include <string.h>
@@ -16,10 +16,17 @@
     X(receipt,     "receipt",  NULL) \
     X(support,     "support",  NULL) \
     X(install,     "install",  NULL) \
-    X(powerOn,     "enable",   "power-on") \
-    X(firstStream, "enable",   "first-stream") \
+    X(enable,      "enable",   NULL) \
+    X(bootOn,      "boot-on",  NULL) \
+    X(bootOff,     "boot-off", NULL) \
     X(disable,     "disable",  NULL) \
     X(uninstall,   "uninstall",NULL) \
+    X(syslogStatus,"syslog",   "status") \
+    X(syslogSave,  "syslog",   "save:") \
+    X(syslogStart, "syslog",   "start:") \
+    X(syslogSwitch,"syslog",   "switch:") \
+    X(syslogStop,  "syslog",   "pause") \
+    X(syslogTest,  "syslog",   "test:") \
     X(verboseOn,   "verbose",  "on") \
     X(verboseOff,  "verbose",  "off") \
     X(verboseClear,"verbose",  "clear") \
@@ -72,10 +79,55 @@ static bool empty_request(const char *s) {
     if (*s++ != '}') return false;
     return !s[strspn(s,ws)];
 }
+// No free-form JSON reaches a process argument. Only one unescaped ASCII
+// endpoint value is allowed. Rust independently validates the network range.
+#define SYSLOG_ARG_MAX 32
+static bool needs_endpoint(const struct operation *op) {
+    return op->verb && !strcmp(op->verb,"syslog") && op->arg && strchr(op->arg,':');
+}
+static bool destination(const struct operation *op,const char *json,char *arg) {
+    if (!needs_endpoint(op) || !json || strlen(json)>80) return false;
+    const char *ws=" \n\r\t";
+    const char *p=json+strspn(json,ws);
+    if (*p++!='{') return false;
+    p+=strspn(p,ws);
+    if (strncmp(p,"\"endpoint\"",10)) return false;
+    p+=10;
+    p+=strspn(p,ws);
+    if (*p++!=':') return false;
+    p+=strspn(p,ws);
+    if (*p++!='"') return false;
+    const char *start=p;
+    for(int i=0;i<5;i++) {
+        unsigned n=0;
+        const char *from=p;
+        while (*p>='0' && *p<='9') {
+            if (p-from>=(i==4?5:3)) return false;
+            n=n*10+(*p++-'0');
+        }
+        if (p==from || (p-from>1 && *from=='0') ||
+            (i==4 ? (n==0 || n>65535) : n>255)) return false;
+        if (i<4 && *p++!=(i==3?':':'.')) return false;
+    }
+    size_t len=(size_t)(p-start), prefix=strlen(op->arg);
+    if (prefix+len>=SYSLOG_ARG_MAX || *p++!='"') return false;
+    p+=strspn(p,ws);
+    if (*p++!='}' || p[strspn(p,ws)]) return false;
+    if (arg) {
+        memcpy(arg,op->arg,prefix);
+        memcpy(arg+prefix,start,len);
+        arg[prefix+len]='\0';
+    }
+    return true;
+}
 static const struct operation *lookup(const char *id, const char *name, const char *json) {
-    if (!same_app(id) || !name || !empty_request(json)) return NULL;
+    if (!same_app(id) || !name || !json) return NULL;
     for (size_t i=0; i<sizeof operations / sizeof operations[0]; i++)
-        if (!strcmp(operations[i].name, name)) return &operations[i];
+        if (!strcmp(operations[i].name, name)) {
+            const struct operation *op=&operations[i];
+            bool valid=needs_endpoint(op) ? destination(op,json,NULL) : empty_request(json);
+            return valid ? op : NULL;
+        }
     return NULL;
 }
 static bool available(const struct operation *op, bool root) {

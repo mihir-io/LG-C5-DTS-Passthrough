@@ -43,17 +43,6 @@ impl Guard {
         // if its old pathname has disappeared or has been reused.
         Self::spawn(std::path::Path::new("/proc/self/exe"), mode)
     }
-    pub fn start_owner_pending(stage: &launcher::Stage) -> Result<Self> {
-        Self::pending(&stage.worker(), "--c5-launch-owner")
-    }
-    #[cfg(feature = "boot-lab")]
-    pub fn launch_lab(stage: &launcher::Stage) -> Result<Self> {
-        Self::spawn(&stage.worker(), "--c5-launch-lab-owner")
-    }
-    #[cfg(feature = "boot-lab")]
-    pub fn observe_owner_pending(stage: &launcher::Stage) -> Result<Self> {
-        Self::pending(&stage.worker(), "--c5-launch-observe-owner")
-    }
     fn spawn(image: &std::path::Path, mode: &str) -> Result<Self> {
         let mut g = Self::pending(image, mode)?;
         g.expect("ready", 9500)?;

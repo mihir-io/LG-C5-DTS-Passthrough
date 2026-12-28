@@ -1,7 +1,27 @@
 # Managing DTS passthrough on a C5
 
-**Experimental package for LG OLED77C5PUA, firmware 33.31.69.** The [webOS app and native service](../webos/README.md) use the [Rust controller](src/device/launcher/app.rs) for setup, both loading policies, diagnostics and removal. Read the [release requirements](https://github.com/mihir-io/LG-C5-DTS-Passthrough/releases/tag/v0.1.8) before installing. Earlier [hardware startup trials](LAUNCHER.md) used temporary jobs.
+**Release 0.1.29.** [Start on Boot](../webos/README.md#start-on-boot) is optional. Homebrew Channel runs the verified entry after starting its own SSH service. [The poll loop](src/device/launcher/polling.rs) checks all four physical HDMI images and the shared driver every two seconds while active. [The route planner](src/device/standalone/refresh/inputs.rs) handles repair and readback. The worker stays in recovery until [two fresh checks agree](../webos/README.md#how-the-watchdog-confirms-recovery-in-0126). Both paths share the same worker. Automatic startup requires a confirmed Homebrew invocation and ten seconds of SSH availability. Legacy receipts are retained for removal. Older hardware examples below are historical. Build with `--features lab` only for the separate experiment commands.
 
+## Faster manual stop in 0.1.29
+
+The worker listens for close-after-write notifications on its existing stop files during idle waits. It still reads and validates the receipt and stop request. If no notification is available, the regular two-second loop checks the request. The foreground controller retries the exclusive lock every 20 ms for up to 750 ms. If the worker still holds it, the app can retry after 3.5 seconds. A timeout grants no permission to unload.
+
+All four manual HDMI writes remain serialized, with the return port last. Once the expected receiver and transmitter are back, the controller samples the four HDMI profiles during link confirmation. A lost or changed observation discards provisional evidence. The final readback and stock checks run after the link is verified.
+
+In one app test with silent DTS-HD MA on HDMI 3 and eARC on HDMI 2, the driver released in 0.268 seconds. From the first logged disable request through verification of all four inputs, the operation took 16.481 seconds. The comparable 0.1.28 run took 20.430 seconds. These are individual observations on one setup. Background repairs still protect the active return link from a reset.
+
+## Manual release in 0.1.28
+
+The management UI writes an explicit disable request under the installation lock. Only the worker holding the matching activation receipt can use it. A partial write, ordinary stop, HDMI restoration record or failed startup still prevents new loading but cannot authorize interruption. If boot rollback is already pending, the app can request immediate removal without clearing the existing veto.
+
+On its next pass the worker skips audio sampling, HDMI viewer closure and the quiet window for an explicit stop. It checks active power, the live module identity, DSP health, zero kernel references, mode, gate ownership and the absence of a separate app route. It requests normal kernel removal without a force flag. Recovery and replacement initiated by the watchdog still use the guarded path.
+
+Removal requires confirmation that the module disappeared and restored the original gate words. A final format subscription or status event may overlap shutdown. A conflicting restoration record, missing success or duplicate unload fails verification. The app separately restores the saved model value and verifies all four HDMI profiles.
+
+The offline tests reproduce the retained six-channel AC-3 decoder across a change to a PCM carrier. They exercise the decision to unload. Kernel callback timing and the actual display and sound interruption need hardware validation.
+
+## Historical implementation and test records
+**Experimental package for LG OLED77C5PUA, firmware 33.31.69.** The [webOS app and native service](../webos/README.md) use the [Rust controller](src/device/launcher/app.rs) for setup, both loading policies, diagnostics and removal. Read the [release requirements](https://github.com/mihir-io/LG-C5-DTS-Passthrough/releases/tag/v0.1.8) before installing. Earlier [hardware startup trials](LAUNCHER.md) used temporary jobs.
 ## Restoring the original HDMI setting
 
 **Installation saves the TV's original `tv.model.edidType` before enabling DTS.** Uninstall asks LG to restore that exact value even if someone changed the field again, or if the user previously disabled DTS. If both stored and effective values already match the receipt, it skips the write. Version 1 admits only a verified `TrueHD` starting configuration. A missing or invalid receipt never grants permission to guess a value.
@@ -525,3 +545,28 @@ The automated tests used the webOS app and a paired remote. They used silent HDM
 | Disable from the app | The app completed the pending HDMI repair. The driver was absent, the model was `TrueHD` and all four profiles matched the stock baseline with valid checksums. |
 
 These were three short standby cycles under the same kernel. The DSP reset count stayed at zero. Cold boot, a shutdown that ends before the quiet interval, and overnight standby remain separate cases. The kernel module was unchanged. The test run passed 262 native tests, 259 ARM emulator tests, 264 boot-lab tests and 448 packaged UI assertions.
+
+## 0.1.22 standby release and wake
+
+LG power notifications prompt a fresh read. The controller still polls if a notification is missing. Timeouts bound stalled communication. There is no minimum number of quiet ticks or elapsed time required for standby release.
+
+1. The driver owner waits for completed Active Standby, stopped decoders and safe output mute states. It checks the owner ID, live module state and zero references, and compares callback counters across the audio reads.
+2. The controller independently reads the hardware on `standby-check`. A busy response, read failure or changed state prevents release. The owner checks the hardware again after the reply, including output underflows and callback counters.
+3. The owner consumes the successful comparison once and rechecks both the power state and hardware before normal driver release. A wake or conflicting observation invalidates that comparison.
+4. The controller checks that the module is absent and its owner has cleared before sending `ack-standby`. The independent boot failsafe still requires a successful handoff to renew startup permission. A lost acknowledgement cannot grant permission.
+
+The 2.1 s observation for a manual disable while the TV is awake is separate and remains in `quiet_release`. Logging the duration of the standby exchange has no bearing on whether it succeeds.
+
+After wake the C5 can report a previous DTS label with stalled HDMI packet counters. Before spending startup permission, either policy can discard the candidate and return to listening. Device preconditions remain mandatory. Once permission has been spent, failed validation still blocks loading.
+
+### Local verification on 24 December 2026
+
+Both policies passed a short Active Standby cycle with HDMI 3 sending an encoded stream during power-off. Playback stopped in standby. After wake both policies passed DTS-HD MA and DTS core over eARC and returned to PCM. The source independently read both DTS descriptors. The DSP reset count stayed at zero.
+
+| Mode and audio at standby | Hardware check | Completed standby status to rearm |
+| --- | ---: | ---: |
+| First DTS stream, DTS core | 100 ms | 1.999 s |
+| At power on, DTS-HD MA | 95 ms | 1.912 s |
+| At power on, PCM during final shutdown | 100 ms | 1.964 s |
+
+The previous build took 4.043–4.124 s from the same standby status to rearm. These measurements include waiting for LG to mute the outputs and release the hardware. They describe short standby on one TV. They do not establish a cold boot guarantee or audible acquisition time.

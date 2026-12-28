@@ -269,25 +269,26 @@ pub(super) fn owner() -> Result<u64> {
     }
 }
 pub(super) fn edid_bytes(s: &str) -> Result<Vec<u8>> {
-    let mut v = Vec::new();
+    let mut v = Vec::with_capacity(512);
     for row in s
         .lines()
         .filter(|line| line.starts_with("[0x") && line.contains("] | [0x"))
     {
-        let cells = row
-            .split("[0x")
-            .skip(1)
-            .map(|item| {
-                let x = item.split_once(']').ok_or("EDID column")?.0;
-                check(x.len() == 2, "EDID cell")?;
-                u8::from_str_radix(x, 16).map_err(|_| "EDID hex")
-            })
-            .collect::<Result<Vec<_>>>()?;
-        check(
-            cells.len() == 17 && cells[0] as usize == v.len() / 16,
-            "EDID row order",
-        )?;
-        v.extend_from_slice(&cells[1..]);
+        let mut cells = row.split("[0x").skip(1);
+        let mut cell = || {
+            let x = cells
+                .next()
+                .and_then(|t| t.split_once(']'))
+                .ok_or("EDID column")?
+                .0;
+            check(x.len() == 2, "EDID cell")?;
+            u8::from_str_radix(x, 16).map_err(|_| "EDID hex")
+        };
+        check(usize::from(cell()?) == v.len() / 16, "EDID row order")?;
+        for _ in 0..16 {
+            v.push(cell()?);
+        }
+        check(cells.next().is_none(), "EDID row width")?;
     }
     check(
         v.len() >= 256 && v.starts_with(&[0, 255, 255, 255, 255, 255, 255, 0]),

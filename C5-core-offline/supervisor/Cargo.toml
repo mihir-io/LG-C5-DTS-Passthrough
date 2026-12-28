@@ -5,10 +5,8 @@ edition = "2021"
 publish = false
 
 [features]
-default = ["event-startup"]
-boot-lab = []
-# --no-default-features retains the older policy for offline comparisons.
-event-startup = []
+# Historical hardware test commands are excluded from the app.
+lab = []
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

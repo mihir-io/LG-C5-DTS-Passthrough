@@ -5,6 +5,18 @@ use std::fs::File;
 use std::path::Path;
 use std::process::{Command, Stdio};
 pub(super) mod badge;
+pub(super) mod boot;
+pub(super) fn restore_boot(lock: &Locked) -> std::io::Result<()> {
+    match restore_installed() {
+        Err(e) if e.to_string() == "HDMI restoration pending" => {
+            support::target().map_err(std::io::Error::other)?;
+            standalone::withdraw_boot(|| matches!(lock.request(), Ok(Request::Disable)))
+                .map_err(std::io::Error::other)
+        }
+        other => other,
+    }
+}
+pub(in crate::device) use boot::homebrew_start;
 mod files;
 mod model;
 mod sound;
@@ -27,7 +39,6 @@ use files::Layout;
 
 pub(super) const BASE: &str = "/var/lib/webosbrew";
 const JOBS: &str = "/var/lib/webosbrew/init.d";
-const HBC: &str = "/var/luna/preferences/webosbrew_failsafe";
 
 fn ram_ready() -> bool {
     File::open("/tmp")
@@ -36,10 +47,6 @@ fn ram_ready() -> bool {
         .is_some_and(|s| s.f_type == 0x01021994)
 }
 fn production() -> Result<()> {
-    check(
-        cfg!(feature = "event-startup") && !cfg!(feature = "boot-lab"),
-        "production event build required",
-    )?;
     check(
         rustix::process::geteuid().is_root() && ram_ready(),
         "local TV service required",
@@ -69,54 +76,28 @@ fn spawn(l: &Layout) -> Result<()> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|_| "start supervisor")?;
-    // The short lived entry exits immediately. Homebrew must never wait for
-    // a soundtrack or inherit a pipe held open by the playback controller.
     drop(child);
     Ok(())
 }
-// Homebrew calls the fixed executable with no arguments. Never create
-// permission, force a restart, or modify Homebrew's own failsafe marker.
-pub(in crate::device) fn boot() -> Result<()> {
-    let l = Layout::system();
-    check(
-        disk(std::env::current_exe())? == l.job && Path::new(HBC).is_file(),
-        "not the startup entry",
-    )?;
-    let _lock = trusted_disk(&l)?;
-    l.verify(&self_bytes()?)?;
-    disk(std::env::set_current_dir(&l.root))?;
-    let d = store()?;
-    if disk(d.status())?.is_some() {
-        spawn(&l)?;
-    }
-    Ok(())
-}
-fn worker(l: &Layout) -> Result<()> {
+fn worker(l: &Layout, boot: Option<boot::Window>) -> Result<()> {
     production()?;
     check(
         disk(std::env::current_exe())? == l.installed_exe()
             && disk(std::env::current_dir())? == l.root,
         "installed controller only",
     )?;
+    let locked = disk(store()?.lock())?;
+    check(
+        disk(locked.ready())? == Some(MANUAL),
+        "manual enable required",
+    )?;
     l.verify(&self_bytes()?)?;
-    // A previous interruption may need a rollback, even if the audio
-    // path is not yet usable. Only new activations need the TV identity.
-    let d = store()?;
-    if matches!(disk(d.status())?, Some(("armed", _))) && disk(d.request())? == Request::Run {
-        support::target()?;
-        system()?;
-        package::verify()?;
-    }
-    let outcome = supervise();
-    if disk(d.request())? == Request::Disable {
-        // The manager may already have completed the transaction.
-        if let Ok(lock) = d.lock() {
-            if disk(lock.request())? == Request::Disable {
-                restore(&lock)?;
-            }
-        }
-    }
-    outcome
+    package::verify()?;
+    support::target()?;
+    system()?;
+    let lease = disk(locked.claim(MANUAL, |_| Ok(())))?;
+    disk(std::env::set_current_dir(l.root.join("bin")))?;
+    polling::run(&lease, boot)
 }
 
 fn lifecycle(phase: Option<&str>, veto: Request, busy: bool, driver: bool) -> &'static str {
@@ -130,7 +111,7 @@ fn lifecycle(phase: Option<&str>, veto: Request, busy: bool, driver: bool) -> &'
     match (phase, busy, driver) {
         (None, false, false) => "disabled",
         (Some("spent"), true, true) => "loaded",
-        (Some("spent"), true, false) => "starting_or_releasing",
+        (Some("spent"), true, false) => "waiting",
         (Some("armed"), true, false) => "waiting",
         (Some("armed"), false, false) => "armed",
         (Some("pending" | "spent"), false, false) => "recovery_required",
@@ -141,7 +122,12 @@ fn status(d: Store) -> Result<Value> {
     let receipt = disk(d.status())?;
     let request = disk(d.request())?;
     let busy = disk(d.busy())?;
-    let driver = owner()? != 0;
+    let id = owner()?;
+    let driver = id != 0;
+    let mut phase = lifecycle(receipt.map(|r| r.0), request, busy, driver);
+    if phase == "loaded" && !matches!(polling::healthy(id), Ok(true)) {
+        phase = "waiting";
+    }
     let input = Frame::input().ok();
     let format = input.as_ref().and_then(|f| {
         if !Frame::has_clock(f) {
@@ -155,29 +141,34 @@ fn status(d: Store) -> Result<Value> {
             _ => None,
         }
     });
-    Ok(
-        json!({"installed":true,"state":lifecycle(receipt.map(|r|r.0),request,busy,driver),
+    Ok(json!({"installed":true,"state":phase,
         "mode":receipt.map(|(_,c)|c.policy.name()), "driverPresent":driver,
-        "hdmiInput":format, "activation":"event","needsQuiet":request==Request::Disable && busy}),
-    )
+        "hdmiInput":format, "activation":"manual", "pollIntervalMs":2000, "canResume":matches!(receipt,Some(("spent",MANUAL))) && !busy && !driver && request==Request::Run && model()==Ok(profile::TRIAL.to_owned()),"releasePending":request==Request::Disable && busy}))
 }
-fn enable(l: &Layout, mode: &str) -> Result<Value> {
-    let policy = Policy::parse(mode)?;
+fn authorize(l: &Layout) -> Result<()> {
     check(
         disk(std::env::current_exe())? == l.installed_exe(),
         "enable from installed release",
     )?;
     let d = store()?;
-    let c = Config {
-        policy,
-        cycle: Cycle::Recurring,
-    };
-    check(
-        disk(d.status())?.is_none() && disk(d.request())? == Request::Run,
-        "disable and finish restoration first",
-    )?;
+    let c = MANUAL;
     support::target()?;
-    if let Err(e) = prepare(c, standalone::enable_installed) {
+    system()?;
+    let request = disk(d.request())?;
+    let prior = disk(d.status())?;
+    check(
+        request == Request::Run && !disk(d.busy())? && absent()? && owner()? == 0,
+        "restore first",
+    )?;
+    if matches!(prior, Some(("spent" | "armed", MANUAL))) {
+        // Explicit Enable or an authenticated Homebrew invocation can resume.
+        // A reboot removed the live driver. Its receipt still owns the saved setting.
+        let lock = disk(store()?.lock())?;
+        model_ok(true)?;
+        driver::references()?;
+        package::verify()?;
+        disk(lock.resume_manual())?;
+    } else if let Err(e) = prepare(c) {
         // A failed setup may have saved the model key. Reconcile owned
         // pending state now, retaining the evidence if verification fails.
         if matches!(disk(d.status())?, Some(("pending", _))) {
@@ -186,13 +177,34 @@ fn enable(l: &Layout, mode: &str) -> Result<Value> {
         }
         return Err(e);
     }
+    Ok(())
+}
+fn enable(l: &Layout) -> Result<Value> {
+    authorize(l)?;
+    let d = store()?;
+    // Keep the app in the foreground and the worker stopped until the
+    // entire HDMI transaction, including return audio, is confirmed.
+    {
+        let lock = disk(store()?.lock())?;
+        check(
+            disk(lock.ready())? == Some(MANUAL),
+            "manual enable required",
+        )?;
+        if let Err(e) = standalone::switch_all(&lock, true) {
+            syslog::reason("switch_failed", e);
+            disk(d.signal(Request::Disable))?;
+            restoration(model::restore(&l.original(&self_bytes()?)?, Some(&lock)))?;
+            restoration(lock.retire(|| Ok(())))?;
+            return Err("HDMI enable not confirmed");
+        }
+    }
     trace::record(Milestone::Enabled);
     if let Err(e) = spawn(l) {
         disk(d.signal(Request::Disable))?;
         restore(&disk(d.lock())?)?;
         return Err(e);
     }
-    Ok(json!({"state":"armed","mode":policy.name(),"startup":"requested"}))
+    Ok(json!({"state":"armed","mode":"manual","monitor":"requested"}))
 }
 fn restoration(r: std::io::Result<()>) -> Result<()> {
     r.map_err(|e| match e.to_string().as_str() {
@@ -214,13 +226,15 @@ fn retire_owned(
 ) -> Result<Value> {
     let owns_activation = disk(d.status())?.is_some();
     if owns_activation || disk(d.request())? != Request::Run {
-        disk(d.signal(Request::Disable))?;
+        disk(d.disable_from_app())?;
         trace::record(Milestone::DisableRequested);
     }
-    let lock = match d.lock() {
+    // Give the notified worker a short opportunity to release the lease.
+    // A busy owner still returns the usual incomplete response to the UI.
+    let lock = match d.lock_for_release(std::time::Duration::from_millis(750)) {
         Ok(guard) => guard,
         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-            return Ok(json!({"state":"disabling","complete":false,"retryAfterQuiet":true}))
+            return Ok(json!({"state":"disabling","complete":false,"retryRelease":true}))
         }
         Err(_) => return Err("state lock"),
     };
@@ -254,6 +268,23 @@ fn preflight() -> Result<String> {
     check(original == "TrueHD", "model changed during preflight")?;
     Ok(original)
 }
+fn syslog_action(d: &Store, arg: &str) -> Result<Value> {
+    if let Some(target) = arg.strip_prefix("test:") {
+        let current = d.syslog_target().ok_or("syslog is off")?;
+        check(current.to_string() == target, "syslog settings changed")?;
+        syslog::test_message(current).map_err(|_| "syslog send failed")?;
+    } else if arg != "status" {
+        d.configure_syslog(arg)
+            .map_err(|_| "syslog settings rejected")?;
+        if d.syslog_target().is_some() {
+            syslog::detail("forwarding", format_args!("action=enabled"));
+        }
+    }
+    let settings = d.syslog_settings().map_err(|_| "syslog read failed")?;
+    Ok(json!({"syslogEnabled":settings.is_some_and(|(_,on)|on),
+              "syslogEndpoint":settings.map(|(addr,_)|addr.to_string())}))
+}
+
 fn manage(args: &[String]) -> Result<Value> {
     let verb = args
         .first()
@@ -276,8 +307,9 @@ fn manage(args: &[String]) -> Result<Value> {
             production()?;
             return trace::command(&args[1]);
         }
-        ("syslog", 2)
-        | ("enable", 2)
+        ("boot-on" | "boot-off", 1)
+        | ("syslog", 2)
+        | ("enable", 1)
         | ("install" | "status" | "receipt" | "disable" | "uninstall", 1) => (),
         _ => return Err("unsupported operation or arguments"),
     }
@@ -312,6 +344,30 @@ fn manage(args: &[String]) -> Result<Value> {
     let original = l.original(&installed)?;
     let d = store_for(&l.root, &installed)?;
     match verb {
+        "boot-on" | "boot-off" => {
+            let on = verb == "boot-on";
+            if on {
+                check(installed == app, "restore previous release first")?;
+                l.verify(&app)?;
+                support::target()?;
+                system()?;
+                check(
+                    disk(d.request())? == Request::Run
+                        && matches!(disk(d.status())?, None | Some(("spent" | "armed", MANUAL))),
+                    "restore first",
+                )?;
+                boot::prerequisites()?;
+            }
+            l.set_hook(&installed, on)?;
+            if on {
+                if let Err(e) = boot::prerequisites() {
+                    l.set_hook(&installed, false)?;
+                    return Err(e);
+                }
+            }
+            syslog::detail("boot_setting", format_args!("enabled={}", u8::from(on)));
+            Ok(json!({"startOnBoot":on}))
+        }
         // Administrator-only, separate from the fixed, argument-free LS2
         // methods. Do not include the destination in support reports.
         "syslog" => {
@@ -320,28 +376,25 @@ fn manage(args: &[String]) -> Result<Value> {
                 "installed controller only",
             )?;
             l.verify(&app)?;
-            if args[1] != "status" {
-                d.configure_syslog(&args[1])
-                    .map_err(|_| "invalid or existing syslog endpoint")?;
-                if args[1] != "off" {
-                    syslog::detail("forwarding", format_args!("action=enabled"));
-                }
-            }
-            Ok(json!({"syslogEnabled":d.syslog_target().is_some()}))
+            syslog_action(&d, &args[1])
         }
         "receipt" => {
             let state =
                 disk(d.status())?.map(|(phase, c)| json!({"phase":phase,"mode":c.policy.name()}));
             Ok(
                 json!({"installation":l.manifest(&installed,&original),"activation":state,
-                "filesMatch":l.verify(&installed).is_ok()}),
+                "filesMatch":l.verify(&installed).is_ok(),"startOnBoot":l.hook(&installed)==Ok(true)}),
             )
         }
         "install" | "status" => {
+            let forwarding = d.syslog_target().is_some();
             let mut value = status(d)?;
+            value["syslogEnabled"] = json!(forwarding);
             value["activationRequested"] = json!(false);
             value["sameRelease"] = json!(app == installed);
             value["filesMatch"] = json!(l.verify(&installed).is_ok());
+            value["startOnBoot"] = json!(l.hook(&installed) == Ok(true));
+            value["bootBlock"] = json!(boot::prerequisites().err());
             value["canRequestRestore"] = json!(true);
             Ok(value)
         }
@@ -349,24 +402,27 @@ fn manage(args: &[String]) -> Result<Value> {
             check(installed == app, "restore previous release first")?;
             l.verify(&app)?;
             disk(std::env::set_current_dir(&l.root))?;
-            enable(&l, &args[1])
+            enable(&l)
         }
-        "disable" | "uninstall" => retire_owned(
-            d,
-            || check(absent()? && owner()? == 0, "driver still present"),
-            |lock| model::restore(&original, Some(lock)),
-            || {
-                trace::command("clear")?;
-                l.remove(&installed)
-            },
-            verb == "uninstall",
-        )
-        .map(|mut reply| {
-            if reply["retryAfterQuiet"] == true {
-                reply["waitReason"] = json!(startup::release_progress());
-            }
-            reply
-        }),
+        "disable" | "uninstall" => {
+            l.set_hook(&installed, false)?;
+            retire_owned(
+                d,
+                || check(absent()? && owner()? == 0, "driver still present"),
+                |lock| model::restore(&original, Some(lock)),
+                || {
+                    trace::command("clear")?;
+                    l.remove(&installed)
+                },
+                verb == "uninstall",
+            )
+            .map(|mut reply| {
+                if reply["retryRelease"] == true {
+                    reply["waitReason"] = json!(startup::release_progress());
+                }
+                reply
+            })
+        }
         _ => Err("unsupported operation"),
     }
 }
@@ -375,8 +431,15 @@ pub(in crate::device) fn dispatch() -> Result<()> {
     if matches!(args.as_slice(),[v] if v=="guard-preload") {
         return badge::preload_guard();
     }
+    if matches!(args.as_slice(),[v] if v=="boot-run") {
+        let result = boot::start_worker();
+        if let Err(e) = result {
+            syslog::reason("boot_failed", e);
+        }
+        return result;
+    }
     if matches!(args.as_slice(),[v] if v=="run") {
-        let result = worker(&Layout::system());
+        let result = worker(&Layout::system(), None);
         if let Err(reason) = result {
             syslog::reason("worker_failed", reason);
         }
@@ -395,6 +458,8 @@ pub(in crate::device) fn dispatch() -> Result<()> {
             matches!(
                 *v,
                 "status"
+                    | "boot-on"
+                    | "boot-off"
                     | "enable"
                     | "disable"
                     | "install"
@@ -429,8 +494,87 @@ pub(in crate::device) fn dispatch() -> Result<()> {
 }
 
 #[cfg(test)]
+#[test]
+fn syslog_test_is_only_sent_to_an_explicit_active_endpoint() {
+    use std::net::UdpSocket;
+    let scratch = super::tests::Scratch::new();
+    let d = scratch.open();
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let addr = socket.local_addr().unwrap().to_string();
+    let call = |verb: &str| syslog_action(&d, &format!("{verb}:{addr}"));
+    let saved = call("save").unwrap();
+    assert_eq!(saved["syslogEndpoint"], addr);
+    assert_eq!(saved["syslogEnabled"], false);
+    assert!(call("test").is_err());
+    assert_eq!(call("start").unwrap()["syslogEnabled"], true);
+    assert!(syslog_action(&d, "test:127.0.0.1:1").is_err());
+    call("test").unwrap();
+    socket
+        .set_read_timeout(Some(std::time::Duration::from_secs(1)))
+        .unwrap();
+    let mut buf = [0; 512];
+    let n = socket.recv(&mut buf).unwrap();
+    let line = std::str::from_utf8(&buf[..n]).unwrap();
+    assert!(line.contains(" syslog_test ") && !line.contains("127.0.0.1"));
+    assert_eq!(syslog_action(&d, "pause").unwrap()["syslogEnabled"], false);
+    assert!(call("test").is_err());
+    socket.set_nonblocking(true).unwrap();
+    assert_eq!(
+        socket.recv(&mut buf).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn manager_replays_three_owner_exit_costs_without_a_second_disable() {
+        use crate::device::launcher::tests::{config, Scratch};
+        use std::thread;
+        use std::time::{Duration, Instant};
+        // Captured release marker -> worker stop (2026-12-28, HDMI 3).
+        // Only this cost is simulated. The file, notification, exclusive
+        // lock, disable handling and receipt lifecycle are the real ones.
+        for release_ms in [190, 264, 211] {
+            let s = Scratch::new();
+            s.arm(config());
+            let lease = s.lock().claim(config(), |_| Ok(())).unwrap();
+            let receipt = s.open();
+            thread::scope(|scope| {
+                let mut wait = lease.waiter();
+                let start = Instant::now();
+                let job = scope.spawn(|| {
+                    retire_owned(
+                        receipt,
+                        || Ok(()),
+                        |lock| {
+                            assert_eq!(lock.request()?, Request::Disable);
+                            assert!(s.open().busy()?);
+                            Ok(())
+                        },
+                        || panic!("disable never uninstalls"),
+                        false,
+                    )
+                });
+                wait(Duration::from_secs(2));
+                assert!(lease.manual_disable().unwrap());
+                thread::sleep(Duration::from_millis(release_ms));
+                drop(wait);
+                lease.clean_exit().unwrap();
+                let reply = job.join().unwrap().unwrap();
+                assert_eq!(reply["complete"], true);
+                assert_eq!(reply["state"], "disabled");
+                assert_eq!(s.open().request().unwrap(), Request::Run);
+                assert_eq!(s.open().status().unwrap(), None);
+                eprintln!(
+                    "replayed release {release_ms}ms, through lock handoff: {:?}",
+                    start.elapsed()
+                );
+            });
+        }
+    }
+
     #[test]
     fn command_surface_is_closed() {
         for args in [
@@ -446,7 +590,8 @@ mod tests {
             vec!["sound", "read", "extra"],
             vec!["sound", "volume"],
             vec!["uninstall", "force"],
-            vec!["enable"],
+            vec!["enable", "power-on"],
+            vec!["enable", "first-stream"],
             vec!["shell"],
         ] {
             assert!(manage(&args.into_iter().map(String::from).collect::<Vec<_>>()).is_err());

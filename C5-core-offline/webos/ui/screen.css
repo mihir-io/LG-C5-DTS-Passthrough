@@ -73,7 +73,7 @@ h1{font-size:66px;line-height:1.13;font-weight:590;letter-spacing:-2.9px;margin:
 .page h1{font-size:54px;margin:0 0 14px;letter-spacing:-1.8px}
 .intro{font-size:28px;color:var(--dim);margin-bottom:36px;line-height:1.45;max-width:1210px}
 .page .rows .row{min-height:137px}
-.diagnostics .rows .row{min-height:119px}
+.diagnostics .rows .row{min-height:105px}
 .page .rows .row .text{max-width:1020px}
 .mode .rows .row{min-height:176px}
 .mode .note{max-width:942px;font-size:27px}
@@ -131,3 +131,24 @@ h1{font-size:66px;line-height:1.13;font-weight:590;letter-spacing:-2.9px;margin:
 .qrbox .actions{justify-content:flex-start}
 #live:not(:empty){position:absolute;left:50%;bottom:52px;transform:translateX(-50%);text-align:center;white-space:nowrap;font-size:27px;background:#f5f4fc;color:#171822;font-weight:550;padding:19px 34px;border-radius:18px;box-shadow:0 4px 22px #0006;z-index:6}
 @media(prefers-reduced-motion:reduce){button{transition:none}.badge.busy .icon{animation:none}}
+
+/* Remote-first controls stay inside the app, including numeric input. */
+.syslog .rows{background:#1b1c24}
+.syslog .row{min-height:116px}
+.syslog .row .value,.sys-field b{font-variant-numeric:tabular-nums}
+.syslog .summary{font-size:25px}
+.dialog.sys-editor{width:1220px}
+.sys-entry{display:grid;grid-template-columns:1.1fr 1fr;gap:46px;margin-top:34px}
+.sys-field{width:100%;display:grid;gap:5px;padding:17px 28px;border-radius:18px;border:3px solid transparent;
+ background:#191a22;margin-bottom:17px}
+.sys-field span{color:var(--dim);font-size:25px}
+.sys-field:focus span{color:#383844}
+.sys-field b{font-size:41px;line-height:1.24;font-weight:540}
+.sys-field.editing{border-color:var(--accent)}
+.sys-field.editing:not(:focus) b{color:#ffb69f}
+.sys-pad{display:grid;grid-template-columns:repeat(3,1fr);gap:13px}
+.pad-key,.pad-clear{justify-content:center;min-height:79px;background:#41424d;border-radius:17px;font-weight:540;font-size:36px}
+.pad-clear{font-size:28px;width:100%}
+#sys-instruction{font-size:26px;color:var(--dim);margin-top:26px;margin-bottom:0}
+#sys-instruction.invalid{color:#ffab98}
+.sys-editor .actions{margin-top:28px}

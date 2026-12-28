@@ -770,19 +770,6 @@ fn fixture_run(secondary: bool, trial: Trial) -> Result<()> {
             )?;
             return recover(&s, &p, Some((&mut g, trial)));
         }
-        #[cfg(feature = "boot-lab")]
-        if let (true, Some(mode @ ("--c5-boot-gap" | "--c5-boot-gap-extra"))) =
-            (secondary, std::env::args().nth(1).as_deref())
-        {
-            use crate::device::launcher::{boot_lab, Policy};
-            let extra = mode == "--c5-boot-gap-extra";
-            let policy = if (p.sig.code == 48) != extra {
-                Policy::PowerOn
-            } else {
-                Policy::FirstStream
-            };
-            return boot_lab::run(&p.ticket(&s)?, p.rejected, policy, extra);
-        }
         let status = Command::new("/proc/self/exe")
             .arg("--c5-rejoin-once")
             .env_clear()

@@ -107,9 +107,15 @@ impl Layout {
     }
     pub(super) fn lock(&self) -> Result<Exclusive> {
         let f = dir(&self.base, self.uid, false)?;
-        let hooks = dir(&self.base.join("init.d"), self.uid, false)?;
+        if exists(&self.job)? {
+            let hooks = dir(&self.base.join("init.d"), self.uid, false)?;
+            check(
+                disk(f.metadata())?.dev() == disk(hooks.metadata())?.dev(),
+                "legacy job filesystem",
+            )?;
+        }
         check(
-            disk(f.metadata())?.dev() == disk(hooks.metadata())?.dev() && f.try_lock().is_ok(),
+            f.try_lock().is_ok(),
             "installer busy or different filesystem",
         )?;
         Ok(Exclusive(f))
@@ -122,25 +128,30 @@ impl Layout {
     }
     // Reconstruct with compiled names. A receipt is evidence of ownership,
     // never a list of commands, executable names or deletion targets to trust.
-    pub(super) fn manifest(&self, app: &[u8], original: &str) -> Value {
+    fn previous_manifest(&self, app: &[u8], original: &str) -> Value {
         let app_hash = sha(app);
         json!({
-            "schema":"c5-dts-install-v1","firmware":"33.31.69",
+            "schema":"c5-dts-install-v2","firmware":"33.31.69",
             "directories":["c5-launcher","c5-launcher/bin"],
             "receipt":"c5-launcher/installation.json",
             "files":[
               {"path":"c5-launcher/bin/c5-supervisor","sha256":app_hash,"mode":"0700"},
-              {"path":"c5-launcher/bin/earc_route-5.4.ko","sha256":self.image,"mode":"0600"},
-              {"path":"init.d/41-c5-dts","sha256":app_hash,"mode":"0700"}
+              {"path":"c5-launcher/bin/earc_route-5.4.ko","sha256":self.image,"mode":"0600"}
             ],
             "createdOnly":true,
-            "optionalDiagnostics": ["c5-launcher/syslog.conf"],
+            "optionalDiagnostics": ["c5-launcher/syslog.conf","c5-launcher/syslog.pending"],
             "runtime":{"owner":"c5-supervisor","module":"earc_route","temporaryDiagnostics":"/tmp/c5-dts-debug/trace"},
             "activation":{"stateFiles":["pending","armed","spent","stop","disabled","earc-restore"],
                 "setting":"tv.model.edidType","before":original,"enabled":profile::TRIAL,
                 "verifyOriginalOnUninstall":true,
                 "beforeSha256":FACTORY,"enabledSha256":profile::CHANGED}
         })
+    }
+    pub(super) fn manifest(&self, app: &[u8], original: &str) -> Value {
+        let mut m = self.previous_manifest(app, original);
+        m["schema"] = json!("c5-dts-install-v3");
+        m["optionalStartup"] = json!({"path":"init.d/41-c5-dts","mode":"0700","sha256":sha(app)});
+        m
     }
     fn verify_manifest(&self, root: &Path, app: &[u8]) -> Result<String> {
         let path = root.join(MANIFEST);
@@ -153,7 +164,16 @@ impl Layout {
             .ok_or("missing original model")?;
         let expected = self.manifest(app, original);
         // Exact pre-0.1.17 receipts still own their original installation.
-        let mut previous = expected.clone();
+        let v2 = self.previous_manifest(app, original);
+        let mut single = v2.clone();
+        single["optionalDiagnostics"] = json!(["c5-launcher/syslog.conf"]);
+        let mut with_hook = single.clone();
+        with_hook["schema"] = json!("c5-dts-install-v1");
+        with_hook["files"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"path":"init.d/41-c5-dts","sha256":sha(app),"mode":"0700"}));
+        let mut previous = with_hook.clone();
         previous
             .as_object_mut()
             .unwrap()
@@ -165,6 +185,9 @@ impl Layout {
             m.mode() & 0o7777 == 0o600
                 && original == "TrueHD"
                 && (raw == expected.to_string().as_bytes()
+                    || raw == v2.to_string().as_bytes()
+                    || raw == single.to_string().as_bytes()
+                    || raw == with_hook.to_string().as_bytes()
                     || raw == previous.to_string().as_bytes()
                     || raw == legacy.to_string().as_bytes()),
             "installation receipt missing or changed",
@@ -212,7 +235,44 @@ impl Layout {
 
     pub(super) fn verify(&self, app: &[u8]) -> Result<()> {
         self.verify_pair(&self.root, app)?;
-        self.verify_job(&self.job, app)
+        self.hook(app)?;
+        check(
+            disk(fs::read(self.root.join(MANIFEST)))?
+                == self.manifest(app, "TrueHD").to_string().as_bytes(),
+            "remove previous startup installation",
+        )
+    }
+    pub(super) fn hook(&self, app: &[u8]) -> Result<bool> {
+        if !exists(&self.job)? {
+            return Ok(false);
+        }
+        dir(&self.base.join("init.d"), self.uid, false)?;
+        self.verify_job(&self.job, app)?;
+        Ok(true)
+    }
+    // The verified hook itself is the preference. Never overwrite another
+    // package's entry. Stage outside run-parts, then publish atomically.
+    pub(super) fn set_hook(&self, app: &[u8], on: bool) -> Result<()> {
+        let pending = self.root.join(PENDING_JOB);
+        if exists(&pending)? {
+            self.verify_job(&pending, app)?;
+            disk(fs::remove_file(&pending))?;
+            disk(dir(&self.root, self.uid, true)?.sync_all())?;
+        }
+        if self.hook(app)? == on {
+            return Ok(());
+        }
+        let hooks = dir(&self.base.join("init.d"), self.uid, false)?;
+        if on {
+            self.verify(app)?;
+            write_once(&pending, app, 0o700)?;
+            self.verify_job(&pending, app)?;
+            publish(&pending, &self.job)?;
+        } else {
+            disk(fs::remove_file(&self.job))?;
+            disk(hooks.sync_all())?;
+        }
+        check(self.hook(app)? == on, "startup job changed")
     }
     pub(super) fn install(&self, pair: &Pair, original: &str) -> Result<()> {
         check(original == "TrueHD", "unsupported original model")?;
@@ -221,9 +281,7 @@ impl Layout {
             "incompatible package",
         )?;
         let staging = self.base.join(STAGED);
-        if exists(&self.job)? {
-            return self.verify(&pair.app);
-        }
+        check(!exists(&self.job)?, "remove previous startup installation")?;
         if !exists(&self.root)? {
             if !exists(&staging)? {
                 mkdir(&staging)?;
@@ -237,21 +295,23 @@ impl Layout {
                 write_once(&bin.join(APP), &pair.app, 0o700)?;
                 write_once(&bin.join(driver::DRIVER), &pair.module, 0o600)?;
                 disk(dir(&bin, self.uid, true)?.sync_all())?;
-                write_once(&staging.join(PENDING_JOB), &pair.app, 0o700)?;
+
                 disk(dir(&staging, self.uid, true)?.sync_all())?;
             }
             self.checked_unarmed(&staging, &pair.app)?;
             publish(&staging, &self.root)?;
         }
         self.checked_unarmed(&self.root, &pair.app)?;
-        publish(&self.root.join(PENDING_JOB), &self.job)?;
         self.verify(&pair.app)
     }
     fn checked_unarmed(&self, p: &Path, app: &[u8]) -> Result<()> {
         self.verify_pair(p, app)?;
         empty_except(p, &["bin", PENDING_JOB, MANIFEST])?;
         empty_except(&p.join("bin"), &[APP, driver::DRIVER])?;
-        self.verify_job(&p.join(PENDING_JOB), app)
+        check(
+            !exists(&p.join(PENDING_JOB))?,
+            "restore previous installation",
+        )
     }
     // Caller holds the installation lock and, when the live directory
     // exists, its launch lock. The hook becomes unreachable before deletion.
@@ -261,7 +321,8 @@ impl Layout {
             check(!exists(&staging)?, "ambiguous deployment")?;
             self.verify_pair(&self.root, app)?;
             empty_except(&self.root.join("bin"), &[APP, driver::DRIVER])?;
-            if exists(&self.root.join(syslog::CONFIG))? {
+            if exists(&self.root.join(syslog::CONFIG))? || exists(&self.root.join(syslog::STAGED))?
+            {
                 // Never claim ownership under an older receipt.
                 let receipt = package::private_file(
                     &self.root.join(MANIFEST),
@@ -269,24 +330,26 @@ impl Layout {
                     MANIFEST_LIMIT,
                     false,
                 )?;
+                let mut manifest = self.manifest(app, "TrueHD");
+                let current = receipt == manifest.to_string().as_bytes()
+                    || receipt == self.previous_manifest(app, "TrueHD").to_string().as_bytes();
+                manifest = self.previous_manifest(app, "TrueHD");
+                manifest["optionalDiagnostics"] = json!(["c5-launcher/syslog.conf"]);
                 check(
-                    receipt == self.manifest(app, "TrueHD").to_string().as_bytes(),
+                    current
+                        || (!exists(&self.root.join(syslog::STAGED))?
+                            && receipt == manifest.to_string().as_bytes()),
                     "unowned diagnostics setting",
                 )?;
-                empty_except(&self.root, &["bin", MANIFEST, syslog::CONFIG])?;
+                empty_except(
+                    &self.root,
+                    &["bin", MANIFEST, syslog::CONFIG, syslog::STAGED],
+                )?;
                 let d = disk(Store::open(&self.root, String::new(), self.uid))?;
                 disk(d.configure_syslog("off"))?;
             }
-            if exists(&self.job)? {
-                empty_except(&self.root, &["bin", MANIFEST])?;
-                self.verify_job(&self.job, app)?;
-                publish(&self.job, &self.root.join(PENDING_JOB))?;
-            }
-            if exists(&self.root.join(PENDING_JOB))? {
-                self.checked_unarmed(&self.root, app)?;
-            } else {
-                empty_except(&self.root, &["bin", MANIFEST])?;
-            }
+            self.set_hook(app, false)?;
+            empty_except(&self.root, &["bin", MANIFEST])?;
             publish(&self.root, &staging)?;
         }
         check(!exists(&self.job)?, "unowned job")?;
@@ -352,7 +415,7 @@ mod tests {
         old.as_object_mut().unwrap().remove("optionalDiagnostics");
         fs::write(l.root.join(MANIFEST), old.to_string()).unwrap();
         assert!(l.remove(&p.app).is_err());
-        assert!(l.job.exists() && d.syslog_target().is_some());
+        assert!(l.installed_exe().exists() && d.syslog_target().is_some());
         fs::write(l.root.join(MANIFEST), receipt.to_string()).unwrap();
         l.remove(&p.app).unwrap();
         assert!(!l.root.exists() && !l.job.exists());
@@ -360,7 +423,7 @@ mod tests {
     #[test]
     fn reinstall_after_package_removal_restores_the_recorded_key_in_both_modes() {
         use std::cell::RefCell;
-        for policy in [Policy::PowerOn, Policy::FirstStream] {
+        for policy in [Policy::Manual, Policy::PowerOn, Policy::FirstStream] {
             let (d, l, p) = setup();
             let ui = d.0.join("package");
             mkdir(&ui).unwrap();
@@ -371,7 +434,11 @@ mod tests {
             let open = |v: &[u8]| Store::open(&l.root, build(v), l.uid).unwrap();
             let config = Config {
                 policy,
-                cycle: Cycle::Recurring,
+                cycle: if policy == Policy::Manual {
+                    Cycle::Once
+                } else {
+                    Cycle::Recurring
+                },
             };
             open(&p.app)
                 .lock()
@@ -398,7 +465,9 @@ mod tests {
             let busy =
                 retire_owned(open(&kept), || panic!(), |_| panic!(), || panic!(), true).unwrap();
             assert_eq!(busy["complete"], false);
+            assert_eq!(busy["retryRelease"], true);
             assert_eq!(lease.request().unwrap(), Request::Disable);
+            assert!(lease.manual_disable().unwrap());
             lease.clean_exit().unwrap();
             // On readback failure there must still be both a veto and a receipt.
             assert!(retire_owned(
@@ -410,7 +479,7 @@ mod tests {
             )
             .is_err());
             assert_eq!(l.original(&kept).unwrap(), original);
-            assert!(l.job.exists());
+            assert!(l.installed_exe().exists());
             assert_eq!(open(&kept).request().unwrap(), Request::Disable);
             // A subsequent change to the managed field is not a reason
             // to skip restoring the original recorded during installation.
@@ -448,7 +517,12 @@ mod tests {
     fn return_verification_survives_exit_and_old_receipts_are_accepted() {
         let (_d, l, p) = setup();
         l.install(&p, "TrueHD").unwrap();
-        let mut legacy = l.manifest(&p.app, "TrueHD");
+        let mut legacy = l.previous_manifest(&p.app, "TrueHD");
+        legacy["schema"] = json!("c5-dts-install-v1");
+        legacy["files"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"path":"init.d/41-c5-dts","sha256":sha(&p.app),"mode":"0700"}));
         legacy
             .as_object_mut()
             .unwrap()
@@ -480,7 +554,7 @@ mod tests {
             ),
             Err("eARC restoration pending")
         );
-        assert!(l.job.exists());
+        assert!(l.installed_exe().exists());
         let done = retire_owned(
             open(),
             || Ok(()),
@@ -553,7 +627,7 @@ mod tests {
             fs::write(l.root.join(MANIFEST), altered).unwrap();
             assert!(l.installed_release().is_err());
             assert!(l.remove(&p.app).is_err());
-            assert!(l.job.exists());
+            assert!(l.installed_exe().exists());
             assert_eq!(fs::read(&outside).unwrap(), b"keep");
         }
     }
@@ -563,14 +637,14 @@ mod tests {
         let _lock = l.lock().unwrap();
         assert!(l.lock().is_err());
         l.install(&p, "TrueHD").unwrap();
-        let inode = l.job.metadata().unwrap().ino();
+        let inode = l.installed_exe().metadata().unwrap().ino();
         l.install(&p, "TrueHD").unwrap();
-        assert_eq!(inode, l.job.metadata().unwrap().ino());
+        assert_eq!(inode, l.installed_exe().metadata().unwrap().ino());
         empty_except(&l.root, &["bin", MANIFEST]).unwrap();
         let blocked = l.root.join("spent");
         fs::write(&blocked, "unknown").unwrap();
         assert!(l.remove(&p.app).is_err());
-        assert!(l.job.exists());
+        assert!(l.installed_exe().exists());
         fs::remove_file(blocked).unwrap();
         l.remove(&p.app).unwrap();
         l.remove(&p.app).unwrap();
@@ -578,17 +652,62 @@ mod tests {
         empty_except(&d.0.join("init.d"), &[]).unwrap();
     }
     #[test]
-    fn restart_after_publishing_directory_or_retiring_job() {
+    fn manual_install_never_creates_an_autostart_entry() {
         let (d, l, p) = setup();
         l.install(&p, "TrueHD").unwrap();
-        fs::rename(&l.job, l.root.join(PENDING_JOB)).unwrap();
-        l.install(&p, "TrueHD").unwrap();
-        fs::rename(&l.job, l.root.join(PENDING_JOB)).unwrap();
+        assert!(!l.job.exists());
+        assert_eq!(
+            l.manifest(&p.app, "TrueHD")["optionalStartup"]["path"],
+            "init.d/41-c5-dts"
+        );
         fs::rename(&l.root, d.0.join(STAGED)).unwrap();
         l.install(&p, "TrueHD").unwrap();
-        fs::rename(&l.job, l.root.join(PENDING_JOB)).unwrap();
+        empty_except(&d.0.join("init.d"), &[]).unwrap();
         l.remove(&p.app).unwrap();
         assert!(!l.root.exists());
+    }
+    #[test]
+    fn startup_is_opt_in_reversible_and_removed_with_syslog() {
+        let (_d, l, p) = setup();
+        l.install(&p, "TrueHD").unwrap();
+        for on in [true, true, false, false, true] {
+            l.set_hook(&p.app, on).unwrap();
+            assert_eq!(l.hook(&p.app), Ok(on));
+            l.verify(&p.app).unwrap();
+        }
+        Store::open(&l.root, "fixture".into(), l.uid)
+            .unwrap()
+            .configure_syslog("127.0.0.1:5514")
+            .unwrap();
+        l.remove(&p.app).unwrap();
+        assert!(!l.job.exists() && !l.root.exists());
+    }
+    #[test]
+    fn previous_manual_receipt_with_forwarding_is_removable() {
+        let (_d, l, p) = setup();
+        l.install(&p, "TrueHD").unwrap();
+        fs::write(
+            l.root.join(MANIFEST),
+            l.previous_manifest(&p.app, "TrueHD").to_string(),
+        )
+        .unwrap();
+        Store::open(&l.root, "fixture".into(), l.uid)
+            .unwrap()
+            .configure_syslog("127.0.0.1:5514")
+            .unwrap();
+        assert!(l.set_hook(&p.app, true).is_err());
+        assert_eq!(l.original(&p.app).unwrap(), "TrueHD");
+        l.remove(&p.app).unwrap();
+        assert!(!l.root.exists());
+    }
+    #[test]
+    fn never_replace_or_remove_an_unknown_hook() {
+        let (_d, l, p) = setup();
+        l.install(&p, "TrueHD").unwrap();
+        write_once(&l.job, b"foreign", 0o700).unwrap();
+        assert!(l.set_hook(&p.app, true).is_err());
+        assert!(l.set_hook(&p.app, false).is_err());
+        assert_eq!(fs::read(&l.job).unwrap(), b"foreign");
     }
     #[test]
     fn changed_permissions_block_deletion_until_verified() {
@@ -596,13 +715,12 @@ mod tests {
         let (_d, l, p) = setup();
         l.install(&p, "TrueHD").unwrap();
         for (path, mode) in [
-            (l.job.clone(), 0o700),
             (l.installed_exe(), 0o700),
             (l.root.join("bin").join(driver::DRIVER), 0o600),
         ] {
             fs::set_permissions(&path, fs::Permissions::from_mode(mode & !0o200)).unwrap();
             assert!(l.verify(&p.app).is_err() && l.remove(&p.app).is_err());
-            assert!(l.job.exists() && path.exists());
+            assert!(l.installed_exe().exists() && path.exists());
             fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
         }
         l.remove(&p.app).unwrap();
@@ -620,6 +738,6 @@ mod tests {
         l.install(&p, "TrueHD").unwrap();
         fs::write(l.root.join("bin").join(driver::DRIVER), "changed").unwrap();
         assert!(l.remove(&p.app).is_err() && l.verify(&p.app).is_err());
-        assert!(l.job.exists());
+        assert!(l.installed_exe().exists());
     }
 }

@@ -1,11 +1,13 @@
-//! The supervisor never owns the durable permission. Its independent owner
-//! serializes issuance, claim and retirement on the private directory inode.
+//! Serialize session activation and restoration. Old automatic receipts are
+//! recognized solely so their owners can be disabled and removed.
 use super::{Config, Cycle, Policy};
 use rustix::fs::{self, AtFlags, Mode, OFlags, RenameFlags};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+mod wake;
 
 const PENDING: &str = "pending";
 const ARMED: &str = "armed";
@@ -13,6 +15,7 @@ const SPENT: &str = "spent";
 const OFF: &str = "disabled";
 const RETURN: &str = "earc-restore";
 const STOP: &str = "stop";
+const APP_DISABLE: &[u8] = b"app-disable\n";
 const LIMIT: u64 = 512;
 
 fn require(ok: bool) -> io::Result<()> {
@@ -104,7 +107,25 @@ impl Store {
         }
     }
     pub(super) fn lock(self) -> io::Result<Locked> {
-        self.dir.try_lock()?;
+        self.lock_for_release(Duration::ZERO)
+    }
+    // Only the foreground stop may wait for the current owner. Each
+    // retry is a nonblocking flock, never a new stop or a TV query.
+    pub(super) fn lock_for_release(self, budget: Duration) -> io::Result<Locked> {
+        let start = Instant::now();
+        loop {
+            match self.dir.try_lock().map_err(io::Error::from) {
+                Ok(()) => break,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    let left = budget.saturating_sub(start.elapsed());
+                    if left.is_zero() {
+                        return Err(e);
+                    }
+                    std::thread::sleep(left.min(Duration::from_millis(20)));
+                }
+                Err(e) => return Err(e),
+            }
+        }
         self.check_dir()?;
         Ok(Locked(self))
     }
@@ -169,26 +190,82 @@ impl Store {
     }
     // Diagnostics are optional. Their presence, absence or contents never
     // enter request(), status(), ready() or permission transfers.
+    // The original single-line address remains an enabled destination.
+    // A paused destination is never returned to the packet sender.
+    pub(super) fn syslog_settings(&self) -> io::Result<Option<(std::net::SocketAddrV4, bool)>> {
+        self.check_dir()?;
+        let Some((_, data)) = self.entry(super::syslog::CONFIG)? else {
+            return Ok(None);
+        };
+        let paused = data.strip_prefix(b"off ");
+        let addr = super::syslog::endpoint(paused.unwrap_or(&data))
+            .ok_or(io::Error::other("invalid saved syslog endpoint"))?;
+        Ok(Some((addr, paused.is_none())))
+    }
     pub(super) fn syslog_target(&self) -> Option<std::net::SocketAddrV4> {
-        self.check_dir().ok()?;
-        let (_, data) = self.entry(super::syslog::CONFIG).ok()??;
-        super::syslog::endpoint(&data)
+        self.syslog_settings()
+            .ok()
+            .flatten()
+            .filter(|(_, on)| *on)
+            .map(|(addr, _)| addr)
     }
     pub(super) fn configure_syslog(&self, arg: &str) -> io::Result<()> {
+        use super::syslog::{CONFIG, STAGED};
         self.check_dir()?;
-        let name = super::syslog::CONFIG;
+        // The installer lock serializes writers. A failed write leaves the old
+        // configuration intact. The worker only ever opens the final name.
         if arg == "off" {
-            return self.clear(name);
+            self.clear(STAGED)?;
+            return self.clear(CONFIG);
         }
-        let target = super::syslog::endpoint(arg.as_bytes())
-            .ok_or(io::Error::other("invalid syslog destination"))?;
-        if self.syslog_target() == Some(target) {
+        let old = self.syslog_settings()?;
+        let (address, enabled) = if arg == "pause" {
+            let Some((addr, _)) = old else { return Ok(()) };
+            (addr, false)
+        } else {
+            let (op, raw) = ["save", "switch", "start"]
+                .into_iter()
+                .find_map(|op| arg.strip_prefix(op)?.strip_prefix(':').map(|s| (op, s)))
+                .unwrap_or(("cli", arg));
+            let addr = super::syslog::endpoint(raw.as_bytes())
+                .filter(|a| a.to_string() == raw)
+                .ok_or(io::Error::other("invalid syslog destination"))?;
+            let active = old.is_some_and(|(_, on)| on);
+            match op {
+                "save" => require(!active)?,
+                "switch" => require(active)?,
+                "start" => require(old == Some((addr, false)))?,
+                _ => require(!active || old == Some((addr, true)))?,
+            }
+            (addr, op != "save")
+        };
+        let expected = Some((address, enabled));
+        if old == expected {
             return Ok(());
         }
-        // Change endpoints only after explicitly turning off the old one.
-        self.create(name, format!("{target}\n").as_bytes())
+        self.clear(STAGED)?;
+        let prefix = if enabled { "" } else { "off " };
+        self.create(STAGED, format!("{prefix}{address}\n").as_bytes())?;
+        require(self.syslog_settings()? == old)?;
+        fs::renameat(&self.dir, STAGED, &self.dir, CONFIG)?;
+        self.dir.sync_all()?;
+        require(self.syslog_settings()? == expected)
     }
     // A request only withdraws authority, even if interrupted mid-write.
+    // An app command also gives the owning worker permission to interrupt
+    // playback. Never infer that from an automatic or partial stop marker.
+    pub(super) fn disable_from_app(&self) -> io::Result<()> {
+        self.check_dir()?;
+        match self.entry(OFF)? {
+            None => self.create(OFF, APP_DISABLE),
+            Some((_, bytes)) if bytes == APP_DISABLE => Ok(()),
+            // A failed boot may already own OFF. Leave that veto in place
+            // and use the existing second stop file for a manual takeover.
+            Some(_) if self.entry(STOP)?.is_none() => self.create(STOP, APP_DISABLE),
+            Some(_) => self.dir.sync_all(),
+        }
+    }
+
     pub(super) fn signal(&self, stop: Request) -> io::Result<()> {
         let key = match stop {
             Request::Stop => STOP,
@@ -215,7 +292,7 @@ impl Store {
         for key in [PENDING, ARMED, SPENT] {
             if let Some((_, data)) = self.entry(key)? {
                 require(result.is_none())?;
-                let c = [Policy::PowerOn, Policy::FirstStream]
+                let c = [Policy::Manual, Policy::PowerOn, Policy::FirstStream]
                     .into_iter()
                     .flat_map(|policy| {
                         [Cycle::Once, Cycle::Recurring].map(|cycle| Config { policy, cycle })
@@ -265,18 +342,7 @@ impl Locked {
         require(self.return_check()?.as_deref() == Some(expected))?;
         self.0.clear(RETURN)
     }
-    // Called with a fresh lock, never by an active Lease. Keep the receipt
-    // for inspection. A prior crash may have left LG advertising DTS.
-    pub(super) fn reconcile(&self, restore: impl FnOnce() -> io::Result<()>) -> io::Result<bool> {
-        let Some((phase, _)) = self.0.status()? else {
-            return Ok(false);
-        };
-        if phase == ARMED && self.request()? != Request::Disable {
-            return Ok(false);
-        }
-        restore()?;
-        Ok(true)
-    }
+
     // Record ownership *before* asking LG to change its one model key. A
     // partial setup cannot authorize a driver. Only explicit retirement can
     // discard the receipt after verification of the original setting.
@@ -310,6 +376,7 @@ impl Locked {
             _ => None,
         })
     }
+    #[cfg(test)]
     pub(super) fn unconfirmed(&self) -> bool {
         matches!(self.request(), Ok(Request::Run))
             && matches!(self.0.status(), Ok(Some((SPENT, _))))
@@ -317,9 +384,13 @@ impl Locked {
     pub(super) fn request(&self) -> io::Result<Request> {
         self.0.request()
     }
-    pub(super) fn stopped_unloaded(&self) -> io::Result<()> {
-        require(self.request()? != Request::Run)?;
-        self.0.clear(STOP)
+
+    pub(super) fn resume_manual(&self) -> io::Result<()> {
+        require(self.request()? == Request::Run)?;
+        if self.0.status()? == Some((SPENT, super::MANUAL)) {
+            self.0.transfer(SPENT, ARMED, super::MANUAL, |_| Ok(()))?;
+        }
+        require(self.ready()? == Some(super::MANUAL))
     }
     pub(super) fn claim(
         self,
@@ -334,34 +405,32 @@ impl Locked {
     }
 }
 impl Lease {
+    pub(super) fn manual_disable(&self) -> io::Result<bool> {
+        if self.request()? != Request::Disable {
+            return Ok(false);
+        }
+        let d = &self.locked.0;
+        let Some((_, off)) = d.entry(OFF)? else {
+            return Ok(false);
+        };
+        Ok(off == APP_DISABLE || d.entry(STOP)?.is_some_and(|(_, v)| v == APP_DISABLE))
+    }
+
+    pub(super) fn cancel_boot(&self) -> io::Result<()> {
+        self.locked.0.signal(Request::Disable)
+    }
+    pub(super) fn rollback_boot(&self) -> io::Result<()> {
+        self.locked
+            .retire(|| super::app::restore_boot(&self.locked))
+    }
     pub(super) fn request(&self) -> io::Result<Request> {
         let d = &self.locked.0;
         require(d.status()? == Some((SPENT, self.config)))?;
         d.request()
     }
-    // Only the owner reaches this after standby removal, audio health
-    // checks and a live controller acknowledgement. No synthetic Stop
-    // file can survive a crash or mask an intervening veto.
-    pub(super) fn standby_exit(self) -> io::Result<()> {
-        require(self.config.cycle == Cycle::Recurring && self.request()? == Request::Run)?;
-        self.locked
-            .0
-            .transfer(SPENT, ARMED, self.config, |_| Ok(()))
-    }
-    // Called only after a requested, verified, quiet driver release. No
-    // Drop implementation can rearm a crashed, timed-out, or killed owner.
+    #[cfg(test)]
     pub(super) fn clean_exit(self) -> io::Result<()> {
-        let reason = self.request()?;
-        require(reason != Request::Run)?;
-        let d = &self.locked.0;
-        d.clear(STOP)?;
-        if reason == Request::Stop
-            && self.config.cycle == Cycle::Recurring
-            && d.request()? == Request::Run
-        {
-            d.transfer(SPENT, ARMED, self.config, |_| Ok(()))?;
-        }
-        Ok(())
+        require(self.request()? != Request::Run)
     }
 }
 #[cfg(test)]

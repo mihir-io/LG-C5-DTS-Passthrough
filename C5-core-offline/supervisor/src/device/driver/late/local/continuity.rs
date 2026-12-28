@@ -31,11 +31,13 @@ struct Restart {
 // The parser alone can never authorize reusing the HDMI mode. Only the
 // controller that finished playback verification and received the owner's
 // successful retirement acknowledgement can carry this across standby.
+#[cfg(test)]
 #[derive(Clone, Copy, Default)]
 pub(super) struct Checkpoint {
     pub(super) released: u64,
     pub(super) verified: Option<(Request, u64)>,
 }
+#[cfg(test)]
 impl Checkpoint {
     pub(super) fn permits(self, current: Request, boundary: u64) -> bool {
         let Some(restart) = current.resumed else {

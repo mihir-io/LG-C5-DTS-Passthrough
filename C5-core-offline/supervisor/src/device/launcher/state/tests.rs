@@ -3,6 +3,42 @@ use crate::device::launcher::tests::{config, Scratch};
 use std::os::unix::fs::{symlink, PermissionsExt};
 
 #[test]
+fn manual_disable_takes_over_boot_rollback_and_clears_with_the_receipt() {
+    for automatic_first in [false, true] {
+        let s = Scratch::new();
+        s.arm(config());
+        let lease = s.lock().claim(config(), |_| Ok(())).unwrap();
+        assert!(!lease.manual_disable().unwrap());
+        if automatic_first {
+            lease.cancel_boot().unwrap();
+            assert_eq!(lease.request().unwrap(), Request::Disable);
+            assert!(!lease.manual_disable().unwrap());
+        }
+        s.open().disable_from_app().unwrap();
+        s.open().disable_from_app().unwrap();
+        assert_eq!(lease.request().unwrap(), Request::Disable);
+        assert!(lease.manual_disable().unwrap());
+        lease.cancel_boot().unwrap();
+        assert!(lease.manual_disable().unwrap());
+        drop(lease);
+        s.lock().retire(|| Ok(())).unwrap();
+        assert_eq!(s.open().request().unwrap(), Request::Run);
+    }
+}
+
+#[test]
+fn a_partial_veto_or_stop_never_approves_immediate_removal() {
+    let s = Scratch::new();
+    s.arm(config());
+    let lease = s.lock().claim(config(), |_| Ok(())).unwrap();
+    s.open().signal(Request::Stop).unwrap();
+    assert!(!lease.manual_disable().unwrap());
+    s.open().create(OFF, b"app-disabl").unwrap();
+    assert_eq!(lease.request().unwrap(), Request::Disable);
+    assert!(!lease.manual_disable().unwrap());
+}
+
+#[test]
 fn syslog_settings_have_no_launch_authority() {
     let s = Scratch::new();
     let c = config();
@@ -155,25 +191,30 @@ fn a_duplicated_descriptor_cannot_extend_a_completed_transaction() {
     drop(next);
 }
 #[test]
-fn restart_only_restores_owned_inactive_state() {
+fn only_a_fresh_manual_enable_can_restart_after_process_loss() {
     let s = Scratch::new();
-    assert!(!s.lock().reconcile(|| panic!("unowned")).unwrap());
-    s.arm(config());
-    assert!(!s.lock().reconcile(|| panic!("still enabled")).unwrap());
-    drop(s.lock().claim(config(), |_| Ok(())).unwrap());
-    assert!(s
-        .lock()
-        .reconcile(|| Err(io::Error::other("busy")))
-        .is_err());
-    assert!(s.lock().reconcile(|| Ok(())).unwrap());
-    assert_eq!(s.open().status().unwrap(), Some((SPENT, config())));
+    let manual = super::super::MANUAL;
+    s.arm(manual);
+    let lease = s.lock().claim(manual, |_| Ok(())).unwrap();
+    assert!(s.open().lock().is_err());
+    drop(lease);
+    assert_eq!(s.open().status().unwrap(), Some((SPENT, manual)));
     assert!(s.lock().ready().unwrap().is_none());
-    let s = Scratch::new();
-    s.arm(config());
+    assert!(s.lock().claim(manual, |_| panic!()).is_err());
+    s.lock().resume_manual().unwrap();
+    let active = s.lock().claim(manual, |_| Ok(())).unwrap();
     s.open().signal(Request::Disable).unwrap();
-    assert!(s.lock().reconcile(|| Ok(())).unwrap());
-    std::fs::write(s.0.join(ARMED), b"wrong").unwrap();
-    assert!(s.lock().reconcile(|| panic!("corrupt")).is_err());
+    assert_eq!(active.request().unwrap(), Request::Disable);
+    drop(active);
+    assert!(s.lock().resume_manual().is_err());
+    s.lock().retire(|| Ok(())).unwrap();
+    assert!(s.open().status().unwrap().is_none());
+    let old = Scratch::new();
+    old.arm(Config {
+        policy: Policy::PowerOn,
+        cycle: Cycle::Recurring,
+    });
+    assert!(old.lock().resume_manual().is_err());
 }
 #[test]
 fn lock_and_consumption_have_one_winner() {
@@ -216,4 +257,43 @@ fn only_clean_shutdown_can_rearm_recurring() {
     lease.clean_exit().unwrap();
     assert_eq!(s.lock().ready().unwrap(), None);
     assert_eq!(s.open().request().unwrap(), Request::Disable);
+}
+
+#[test]
+fn syslog_pause_and_destination_changes_do_not_interfere_with_the_lease() {
+    let s = Scratch::new();
+    let d = s.open();
+    s.arm(config());
+    let lease = s.lock().claim(config(), |_| Ok(())).unwrap();
+    d.configure_syslog("save:10.2.3.4:5514").unwrap();
+    assert_eq!(
+        d.syslog_settings().unwrap(),
+        Some(("10.2.3.4:5514".parse().unwrap(), false))
+    );
+    assert!(d.syslog_target().is_none());
+    for bad in [
+        "save:1.2.3.4:514",
+        "save:192.168.1.1:0",
+        "start:10.2.3.5:5514",
+        "switch:10.2.3.5:514",
+    ] {
+        assert!(d.configure_syslog(bad).is_err());
+    }
+    d.configure_syslog("start:10.2.3.4:5514").unwrap();
+    assert!(d.configure_syslog("save:10.2.3.5:514").is_err());
+    assert!(d.configure_syslog("switch:224.1.2.3:514").is_err());
+    let tmp = s.0.join("syslog.pending");
+    symlink(s.0.join(SPENT), &tmp).unwrap();
+    assert!(d.configure_syslog("switch:10.2.3.5:514").is_err());
+    assert_eq!(d.syslog_target().unwrap().port(), 5514);
+    std::fs::remove_file(&tmp).unwrap();
+    d.configure_syslog("switch:10.2.3.5:514").unwrap();
+    assert_eq!(d.syslog_target().unwrap().to_string(), "10.2.3.5:514");
+    d.configure_syslog("pause").unwrap();
+    assert!(s.open().syslog_target().is_none());
+    assert_eq!(s.open().syslog_settings().unwrap().unwrap().0.port(), 514);
+    d.configure_syslog("start:10.2.3.5:514").unwrap();
+    d.configure_syslog("off").unwrap();
+    assert_eq!(d.syslog_settings().unwrap(), None);
+    assert_eq!(lease.request().unwrap(), Request::Run);
 }

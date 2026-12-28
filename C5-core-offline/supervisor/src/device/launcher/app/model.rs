@@ -62,12 +62,14 @@ pub(super) fn restore(original: &str, manager: Option<&Locked>) -> std::io::Resu
     let run = || -> Result<()> {
         system()?;
         check(owner()? == 0 && absent()?, "driver still active")?;
+        let mut changed = false;
         restore_key(
             original,
             || Ok((model()?, saved_value(&raw(FACTORY_PATH, 1_999_999)?)?)),
             |request| {
                 check(owner()? == 0 && absent()?, "driver reappeared")?;
                 luna("model_set", request)?;
+                changed = true;
                 sleep(850);
                 Ok(())
             },
@@ -80,14 +82,25 @@ pub(super) fn restore(original: &str, manager: Option<&Locked>) -> std::io::Resu
         let Some(lock) = manager else {
             return standalone::verify_restored().map_err(|_| "HDMI restoration pending");
         };
-        if disk(lock.return_check())?.is_none() && standalone::verify_restored().is_ok() {
+        let manual = disk(lock.request())? == Request::Disable;
+        if (!manual || !changed)
+            && disk(lock.return_check())?.is_none()
+            && standalone::verify_restored().is_ok()
+        {
             return Ok(());
         }
         // Preserve the one-key recovery even on a changed firmware, but
         // never attempt a live refresh there.
         support::target()
-            .and_then(|()| standalone::restore_installed(lock))
+            .and_then(|()| {
+                if manual {
+                    standalone::switch_all(lock, false)
+                } else {
+                    standalone::restore_installed(lock)
+                }
+            })
             .map_err(|e| {
+                syslog::reason("switch_failed", e);
                 if e == "eARC restoration pending" {
                     e
                 } else {

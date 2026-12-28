@@ -22,6 +22,7 @@ struct call {
     LSMessage *message;
     const struct operation *op;
     char *result;
+    char endpoint[SYSLOG_ARG_MAX];
 };
 
 static bool send_reply(LSMessage *m, const char *body) {
@@ -60,7 +61,7 @@ static bool create_once(const char *file, const char *bytes, size_t size, mode_t
     return false;
 }
 
-static char *invoke(const struct operation *op) {
+static char *invoke(const struct operation *op,char *endpoint) {
     char *dir=NULL, *program=NULL, *module=NULL, *staged=NULL, *driver=NULL;
     char *app_data=NULL, *driver_data=NULL, *output=NULL, *reply=NULL;
     gsize app_size=0, driver_size=0;
@@ -69,7 +70,7 @@ static char *invoke(const struct operation *op) {
     char *self=g_file_read_link("/proc/self/exe",NULL);
     if (!self) goto done;
     dir=g_path_get_dirname(self);
-    program=!strcmp(op->verb,"enable") ? g_strdup(INSTALLED)
+    program=(!strcmp(op->verb,"enable") || !strcmp(op->verb,"syslog")) ? g_strdup(INSTALLED)
         : g_build_filename(dir,"c5-supervisor",NULL);
     if (!read_verified(program,APP_SHA,&app_data,&app_size)) goto done;
     if (!strcmp(op->verb,"install")) {
@@ -87,7 +88,7 @@ static char *invoke(const struct operation *op) {
     }
     // Only fixed operations can reach this point. Do not include PATH
     // search, shell fallback or environment inherited from the requester.
-    char *args[]={staged ? staged : program,"--c5-app",(char *)op->verb,(char *)op->arg,NULL};
+    char *args[]={staged ? staged : program,"--c5-app",(char *)op->verb,needs_endpoint(op)?endpoint:(char *)op->arg,NULL};
     char *env[]={"LANG=C","PATH=/usr/sbin:/usr/bin:/sbin:/bin",NULL};
     int status=0;
     if (!g_spawn_sync("/",args,env,G_SPAWN_STDERR_TO_DEV_NULL,NULL,NULL,
@@ -119,7 +120,7 @@ static gboolean complete(gpointer opaque) {
 }
 static gpointer process(gpointer opaque) {
     struct call *c=opaque;
-    c->result=invoke(c->op);
+    c->result=invoke(c->op,c->endpoint);
     g_idle_add(complete,c);
     return NULL;
 }
@@ -151,6 +152,10 @@ static bool handle(LSHandle *ls, LSMessage *m, void *opaque) {
         return send_reply(m,OK);
     }
     struct call *c=g_new0(struct call,1);
+    if (needs_endpoint(op) && !destination(op,LSMessageGetPayload(m),c->endpoint)) {
+        g_free(c);
+        return send_reply(m,FAIL("Invalid syslog destination"));
+    }
     c->message=m; c->op=op;
     LSMessageRef(m);
     busy=true;

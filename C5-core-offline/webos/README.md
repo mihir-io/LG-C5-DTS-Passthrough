@@ -1,10 +1,34 @@
 # DTS Passthrough for webOS
 
-Version 0.1.21 is a development build for **LG OLED77C5PUA, webOS 25, firmware 33.31.69**. All 24 installed files matched the package. Both startup modes passed short standby and wake tests on the reference TV. The latest release remains [0.1.16 with its requirements and removal steps](https://github.com/mihir-io/LG-C5-DTS-Passthrough/releases/tag/v0.1.16). This package requires a verified eARC path for automatic startup. It supports DTS core and DTS-HD Master Audio from external HDMI sources. Earlier lab tests passed DTS core over ARC and Optical. This build includes [HDMI badge support](../badges/README.md) for DTS and DTS-HD. See the [controller checks and recovery contract](../supervisor/MANAGEMENT.md).
+Version 0.1.29 targets **LG OLED77C5PUA, webOS 25, firmware 33.31.69**. The compatible C module is unchanged. Use the measured eARC setup for initial driver loading. DTS-HD Master Audio requires eARC. ARC and Optical profiles offer DTS core only.
 
-## Updating to 0.1.21
+Manual activation is the default. **Manage → Start on Boot** is optional. Installing the audio software alone creates no startup job. The switch controls future boots independently of current playback. **Disable DTS** and **Restore TV and uninstall** also cancel automatic startup.
 
-Stop playback and keep the receiver/soundbar powered. The controller changed in 0.1.21. If the previous version cannot restore the TV, keep the installed audio files and receipt, update the app package and grant access if prompted. Use **Restore options** to finish removing the previous audio software. Then install the new audio software from Overview.
+## Start on Boot
+
+When you opt in, the controller places a verified copy of itself at `/var/lib/webosbrew/init.d/41-c5-dts`. The installation receipt records its path and expected hash. Turning the switch off removes only that verified entry. Homebrew Channel's startup script, its preferences and SSH settings are read-only to this feature. It neither creates a systemd service nor stores login credentials.
+
+The tested Homebrew startup script, its SSH preference, a running Homebrew Dropbear owning the IPv4 port 22 listener, and a connected LAN are required. These checks cannot guarantee a remote login from a particular computer. At startup the job allows up to eight seconds for the network to appear, then waits ten continuous seconds with repeated SSH, network and cancellation checks before starting DTS. Removing the startup entry before the end of the countdown cancels the pending automatic start. Turning the switch off during normal operation leaves the current driver running.
+
+Homebrew runs the job synchronously and keeps its own failsafe marker until ten seconds after all jobs return. Driver checks begin after the SSH countdown. They can retry for up to 25 seconds while the audio services initialize. A separate 55-second bound protects Homebrew's startup queue. A successful load hands off to the normal two-second watchdog. HDMI profile reconciliation and badge updates can continue after the job returns.
+
+Loading does not require silence, an active PCM source or a particular incoming codec. The controller checks firmware compatibility, ownership, audio services, DSP health, driver layout and the original gate before insertion. An already running decoder can continue playing. Only a separately verified, rejected DTS stream qualifies for an audio restart.
+
+## Manual controls
+
+Version 0.1.29 wakes the supervisor on a manual stop and overlaps read-only checks while eARC recovers. Keep the app open until all four HDMI inputs have been verified. One DTS-HD MA test on the qualified C5 took 16.48 seconds from the first logged disable request to profile verification. Other setups may take longer.
+
+Choose **Enable DTS** or **Disable DTS** even while a source is playing. The change may interrupt picture and sound. Disable and uninstall request removal directly from the worker that loaded the driver. They do not need a stopped decoder, a specific audio format, a silent PCM source or a switch back to the HDMI viewer. A busy kernel reference, another driver owner or a power transition can still block removal. Background maintenance retains its quiet checks.
+
+If initialization fails, the worker requests safe release, restores the saved setting and tries to withdraw stale offers on ordinary source ports. It never resets the active return link in the background. If any profile remains unverified, use **Retry restore** in the app. If the HDMI viewer opened before the supervisor and shows no badge, use **Manage → Refresh HDMI badges** for that input. This refresh can interrupt the picture.
+
+A restart during the Homebrew protection window can skip all normal startup jobs on the following boot, including normal SSH startup. This does not repair earlier webOS configuration changes, detect later faults or permanently cancel subsequent starts. No separate DTS boot marker or shutdown rearm logic is installed. A change to the reviewed Homebrew startup script requires requalification.
+
+## Updating to 0.1.29
+
+Stop playback and keep the receiver/soundbar powered. Save your Syslog destination. In the existing app, choose **Manage → Restore TV and uninstall** and wait for confirmation. Update the app package, grant access if prompted, then install the audio software from Overview. Restore Syslog under Diagnostics if needed. Automatic startup is off by default.
+
+The driver requires the verified controller and module to share the qualified installation directory. A test of a separate controller directory failed this check and automatically restored the original model value. The package keeps the original path check.
 
 ### If restoration gets stuck
 
@@ -22,35 +46,46 @@ Installing the IPK puts the web app, its native service and two inactive payload
 | --- | --- |
 | Overview → Review access | Explains the administrator permission. Confirming requests it from [Homebrew Channel](https://github.com/webosbrew/webos-homebrew-channel/blob/v0.8.0/services/service.ts#L810-L834) for this package's service. |
 | Ready to install | No previous audio installation was found and setup checks passed. This says nothing about active playback. |
-| Install | Saves the original HDMI model setting in a receipt, places a disabled supervisor and driver under the Homebrew data directory and adds the guarded startup entry. |
-| Startup → At power on | The default. After enablement, load when the HDMI audio path is ready. |
-| Startup → First DTS stream | Wait for the first eligible DTS stream. Initial audio may be delayed. The driver then remains available for later tracks in that session. |
-| Enable DTS | Saves the selected policy, requests `TrueHD+dts` and permits startup. A request can be pending while the driver waits for a usable route. Keep the app open while it prepares all four HDMI panels in the background. This also runs after changing the active startup mode. |
-| Disable DTS | Requests safe release, restores the value saved at installation and verifies the four HDMI profiles. The files and receipt remain for later use. |
-| Manage → Refresh HDMI badges | If a badge is missing, reopen the affected input while loaded or listening. May briefly interrupt picture and sound. The return port is excluded. |
-| Manage → Restore TV and uninstall | Restores the saved value even if that field changed again. Checks all four HDMI profiles before removing verified audio files and the startup entry. Remove the app package last. |
+| Install | Saves the original HDMI setting and places the inactive driver and supervisor under the Homebrew data directory. |
+| Enable DTS | Saves `TrueHD+dts` and starts one supervisor. The app shows **Turning DTS on** until the driver reports ready. Leave the app open while it prepares the HDMI panels. |
+| Manage → Start on Boot | Registers or withdraws the optional Homebrew startup entry. Current playback continues. |
+| Disable DTS | Cancels automatic startup, requests safe release, restores the value saved at installation and verifies the four HDMI profiles. The files and receipt remain for later use. |
+| Manage → Refresh HDMI badges | If a badge is missing, reopen the affected input while enabled. May briefly interrupt picture and sound. The return port is excluded. |
+| Manage → Restore TV and uninstall | Restores the saved value even if that field changed again. Checks all four HDMI profiles before removing verified audio files and any verified legacy startup entry. Remove the app package last. |
 
-Use the directional pad and OK, or point and click. Back dismisses a dialog before leaving its page. If release is pending, stop playback and let the app retry. On an error, keep the receipt and review the status. If the app was already deleted, reinstall a matching package and use **Manage** to restore the TV. The app queries the installation record before considering new setup. There is no verified automatic teardown callback from the package manager.
+Use the directional pad and OK, or point and click. Back dismisses a dialog before leaving its page. If release is pending, keep the app open while it retries. On an error, keep the receipt and review the status. If the app was already deleted, reinstall a matching package and use **Manage** to restore the TV. The app queries the installation record before considering new setup. There is no verified automatic teardown callback from the package manager.
 
-When you select **Disable DTS**, keep the app open. The red caption and icon identify the current phase. The TV may skip a phase or repeat a check. If webOS has kept a stopped decoder assigned to the previous HDMI input, the manager can close that session in the background. **Waiting for playback to stop** means the TV still reports an active decoder. Stop playback on your source. **Restoring HDMI settings** means the driver is off and the TV is checking the original settings on all four inputs. If you choose **Check later**, return to **Manage** to finish the request. See [background HDMI release](../supervisor/MANAGEMENT.md#version-0115-background-hdmi-release) for details.
+When you select **Disable DTS**, keep the app open. **Unloading the driver** means the supervisor is releasing its module. **Driver still in use** means the kernel reports a reference. **Restoring HDMI settings** means the app is checking the original settings on all four inputs. If you choose **Check later**, return to **Manage** to finish the request. Upgrading the UI alone leaves the old worker in charge until its audio software has been removed and replaced.
 
 ## How requests reach the controller
 
-The web app sends a fixed operation with an empty object via webOS Luna Service 2. The [C service](service/bridge.c) checks the bus-supplied application ID and [operation list](service/operations.h). It checks the release hashes and runs one controller request at a time. Only the permission probe, unprivileged service restart request and support report are available before administrator authorization. The [Rust controller](../supervisor/src/device/launcher/app.rs) owns installation, state transitions, compatibility, release and removal. The native service exits after about a minute without requests. It is separate from the audio supervisor.
+The web app sends fixed operations via webOS Luna Service 2. Only the destination-specific Syslog methods accept a payload, one numeric IPv4 address and UDP port. All other methods require an empty object. The [C service](service/bridge.c) checks the bus-supplied application ID and [operation list](service/operations.h). It checks the release hashes and runs one controller request at a time. Only the permission probe, unprivileged service restart request and support report are available before administrator authorization. The [Rust controller](../supervisor/src/device/launcher/app.rs) owns installation, state transitions, compatibility, release and removal. The native service exits after about a minute without requests. It is separate from the audio supervisor.
 
-When enabling DTS, the app can [refresh stale source profiles](../supervisor/src/device/standalone/refresh.rs). While DTS is enabled, the [Rust supervisor](../supervisor/src/device/standalone/refresh/watch.rs) continues checking each connected source in both startup modes. It can repair an input if LG replaces its audio capabilities when the HDMI viewer opens or Sound Out changes. Each input keeps its own video capabilities and HDMI physical address. Automatic repairs leave the audio return port alone.
+[One Rust worker](../supervisor/src/device/launcher/polling.rs) scans the TV immediately, then targets a two-second interval while the TV is active. A slow operation can extend a pass. The next pass never overlaps it. The worker checks the driver once for the entire TV. It reads each physical HDMI profile, including unused sockets and the return port. It checks the current audio settings and receiver capabilities before deciding which source profiles need repair.
 
-A repair asks the source to read its updated EDID. This can briefly interrupt that input. The supervisor waits during encoded playback or multichannel PCM on the selected input. A stereo PCM carrier can still be active during a repair. Check **Diagnostics → TV sound checklist** for Bitstream, Pass Through and an active eARC connection if DTS-HD is missing. A source that has already chosen another audio format may need playback restarted.
+**Enable DTS and Disable DTS** request an immediate [foreground refresh](../supervisor/src/device/standalone/refresh/switch.rs) on all four inputs with the verified eARC setup. The app checks every profile first, refreshes the return port last and verifies all four profiles again after eARC reconnects. This can interrupt picture and sound. A matching profile still gets a refresh request. The app waits for a safe driver release before restoring the original profiles. An unverified return route retains the more limited restoration checks.
+
+[HDMI profile repair](../supervisor/src/device/standalone/refresh/inputs.rs) changes only supported audio descriptors on the affected input. An active ARC/eARC return cable is excluded from automatic publishing. PCM input preferences remain in effect. A detected regression triggers a repair attempt in the same pass. A firmware mismatch, active audio or an unowned module can prevent immediate driver replacement.
+
+### How the watchdog confirms recovery in 0.1.26
+
+A repair stays open until two consecutive observations agree. A two-second pause spaces out retries. Elapsed time alone can never finish a repair. Disable can interrupt recovery and still follows the safe release checks.
+
+* After inserting or replacing the driver, discard the earlier HDMI reads. If a DTS stream was already rejected, complete the decoder recovery and output checks before marking that driver instance verified.
+* Read all four HDMI images again. Check each source against its own input setting and the current receiver capabilities. For the active return port, validate its EDID and the return link. Its source offer can differ while it carries ARC or eARC.
+* Confirm the same driver, hooks, DSP status, model setting, output route, receiver capabilities, cable levels and profiles. On a clocked DTS stream with an HDMI input in front, also require an open, connected, unmuted passthrough output. This verifies the TV side only.
+* If a read fails, the route changes or a repair is still needed, discard the partial confirmation. Continue checking without another hot-plug reset on a port already pulsed during this recovery. A repeat EDID write can request publication with the reset flag off. Once verification succeeds, the next independent fault can request a new pulse.
+
+The supervisor keeps this history in RAM. The unchanged two-second scan still reads the driver and all four EDIDs. It can reuse the confirmed profile decision when the driver identity, profile bytes, settings and reported receiver state match. Syslog can report `recovery_pending` and `recovery_verified` transitions.
 
 **Disable DTS** and **Restore TV and uninstall** can also repair a stale profile on the active eARC port. The app checks the other inputs first. The return link may drop briefly. If LG falls back to TV Speaker during this repair, the app requests HDMI sound again and checks for an active eARC connection. It leaves the eARC Support toggle unchanged.
-
 If the app cannot confirm eARC, keep the receiver/soundbar connected and powered. Check **Sound Out → HDMI (ARC) Device** on the TV, then select **Retry restore**. Keep the installation and receipt until the app confirms completion.
 
-A source can keep its HDMI clock active after playback stops. The [release check](../supervisor/src/device/driver/late/local/startup.rs) evaluates the decoder slots, source state, output and counters together. A stale DTS-HD request on a stopped decoder can identify the previous HDMI viewer. Closing that viewer in the background still requires an independent check that the audio path is idle before the driver can unload.
+A source can keep its HDMI clock active after playback stops. The [automatic release check](../supervisor/src/device/driver/late/local/startup.rs) evaluates the decoder slots, source state, output and counters together during unattended maintenance. Manual Disable and Uninstall skip that check.
 
-## Standby and recovery
+## Power and recovery
 
-Version 0.1.21 listens for power notifications while the driver runs in either startup mode. If the subscription is unavailable, the controller continues polling. A notification can bring a check forward. Only verified quiet hardware, a successful driver release and an independent acknowledgement allow the next automatic start. After an incomplete shutdown the app may still require recovery. A stopped input can stay open while another input is in use. The supervisor now checks both decoders and the hardware mute state. It still requires a minimum of 2.1 seconds of consistent observations before standby release. See [timing, remaining limits and C5 tests](../supervisor/MANAGEMENT.md#version-0121-recovery-and-field-tests).
+While suspended, the worker skips hardware checks. If RAM survives standby it can continue on wake. A full boot runs the optional Homebrew job only if Start on Boot is enabled. There is no first-stream listener. The saved HDMI model key can survive a restart. The app offers manual activation or **Manage → Restore HDMI setting** in that case. Selecting **Disable DTS** and waiting for confirmation before shutdown is the way to leave the TV in stock audio mode.
 
 ## Diagnostics and privacy
 
@@ -60,28 +95,25 @@ Open **Diagnostics → TV sound checklist** to review the selected output and in
 | --- | --- | --- |
 | Sound Out | HDMI (ARC) Device or Optical | Choose the connection to your receiver/soundbar. |
 | Digital Sound Output | Pass Through | Avoid conversion to another digital format. Auto and PCM are alternative preferences. |
-| eARC Support | On for eARC | Needed for DTS-HD MA and automatic startup in this build. Optional on Optical. |
+| eARC Support | On for eARC | Needed for DTS-HD MA and initial driver loading in this build. Optional on Optical. |
 | HDMI input audio format | Bitstream | Choose this on each source that sends DTS. Changing the return port’s input format can switch Sound Out to TV Speaker. |
 
 Select a row, review the new value and confirm. Sound can pause or move to a different speaker. The app sends only one fixed LG preference per action. The controller checks the option is active and visible, checks for a changed menu and verifies the resulting setting twice. An unconfirmed change requires a refresh. Opening the checklist and selecting Cancel are read-only. These choices are ordinary TV preferences and remain after removing the app. They are separate from the managed `edidType` restoration.
 
 Verbose logging is off by default. It records event names and elapsed milliseconds in RAM for up to 15 minutes or 16 KiB. Stopping or reaching either limit keeps the history. Starting a new session replaces it. **Diagnostics → Event history → Clear** deletes it. Uninstalling the audio software or a full reboot also removes it. Setup and activation state still require durable writes.
 
-### Optional remote syslog
+### Syslog
 
-Remote logging is off by default. This development build has an administrator setting on the installed controller. The on-screen **Verbose logging** switch still controls only the short RAM history. Syslog works independently, including when verbose logging is off. No log is saved to flash.
+Open **Diagnostics → Syslog** after installing the audio software and granting TV access. Forwarding starts off. It works with any compatible RFC 5424 UDP Syslog receiver on a trusted private IPv4 network. It works independently of the short in-memory **Verbose logging** switch. Turning forwarding on or off has no effect on DTS playback or driver startup.
 
-Use a trusted LAN collector that accepts UDP syslog. The example uses a loopback listener. Substitute the collector’s numeric private IPv4 address and UDP port. These commands require the installed 0.1.21 audio software and administrator access.
+1. Select **Destination**, enter the local server's IPv4 address and UDP port, and select **Save**. Use the remote's number keys or the built-in keypad. The initial port suggestion is 5514. Use the port your receiver listens on.
+2. Select **Forwarding → Start forwarding**. The server will see the TV's source IP. UDP sends plaintext, so use a trusted network.
+3. Select **Send test message** and look for `syslog_test` from `c5-dts` on the server. A successful local send cannot confirm delivery.
+4. Select **Forwarding** again to stop without losing the destination. To change servers during logging, edit the destination and confirm **Switch server**.
 
-```sh
-ctl=/var/lib/webosbrew/c5-launcher/bin/c5-supervisor
-"$ctl" --c5-app syslog 127.0.0.1:5514
-"$ctl" --c5-app syslog status
-```
+Only the setting is stored on flash. The private file `c5-launcher/syslog.conf` is replaced atomically through `syslog.pending`. Uninstallation removes both. The support report excludes the destination and transmitted messages. The installed controller still accepts `--c5-app syslog status`, `--c5-app syslog pause` to stop, or `--c5-app syslog off` to stop and forget the destination.
 
-Status confirms local configuration only. To stop forwarding or before changing destinations, run `"$ctl" --c5-app syslog off`. The only additional saved file is the optional private destination setting, `c5-launcher/syslog.conf`. Removing the audio software also removes its setting. Entering an invalid address or disabling forwarding cannot authorize a driver start.
-
-The controller sends lifecycle events, process IDs and boot-relative times to the chosen server. Enabling forwarding also sends [detailed audio and recovery diagnostics](../supervisor/MANAGEMENT.md#detailed-diagnostics). These include input numbers, codec and clock fields, decoder and output status, driver counters, short profile fingerprints and check failures. The sender omits media titles, credentials, complete HDMI profiles and raw device logs. A new setting sends a `forwarding` event so you can verify receipt before enabling audio. The receiving server also sees the source IP. UDP is plaintext and delivery is best effort. Each event gets one nonblocking send. Missing packets are possible, especially during shutdown. The controller never waits for a reply, retries a lost message or saves a backlog. For example, the sequence `standby_released`, `standby_ack`, `standby` indicates successful renewal. A missing event alone cannot establish a crash.
+The controller sends lifecycle events, process IDs and boot-relative times to the chosen server. Enabling forwarding also sends [detailed audio and recovery diagnostics](../supervisor/MANAGEMENT.md#detailed-diagnostics). These include input numbers, codec and clock fields, decoder and output status, driver counters, short profile fingerprints and check failures. The sender omits media titles, credentials, complete HDMI profiles and raw device logs. Starting forwarding sends a `forwarding` event so you can verify receipt before enabling audio. The receiving server also sees the source IP. UDP is plaintext and delivery is best effort. Each event gets one nonblocking send. Missing packets are possible, especially during shutdown. The controller never waits for a reply, retries a lost message or saves a backlog.
 
 ### Support reports
 
@@ -95,7 +127,7 @@ When present, `verbose.status` is `recording`, `stopped`, `expired` or `full`. E
 
 Use a clean checkout and a separate build machine. No SDK belongs on the TV. The repository contains the application source and tests. It omits the compiled pair, IPK, private recordings and firmware.
 
-1. Build the [ARMv7 Rust supervisor](../supervisor/README.md) with the default event policy and the [matching C module](../resident/README.md) separately. Put `c5-supervisor`, `earc_route-5.4.ko` the unchanged upstream [NOTICE](../../upstream/kmod/NOTICE) and a copy of [the module license](../../upstream/kmod/LICENSE) named `GPL-2.0.txt` in a private directory. [build-service.sh](build-service.sh) pins this release's exact binary hashes. A different compiler or artifact can change them. A mismatch stops packaging and requires independent review and validation of the pair.
+1. Build the [ARMv7 Rust supervisor](../supervisor/README.md) with default features and the [matching C module](../resident/README.md) separately. Put `c5-supervisor`, `earc_route-5.4.ko` the unchanged upstream [NOTICE](../../upstream/kmod/NOTICE) and a copy of [the module license](../../upstream/kmod/LICENSE) named `GPL-2.0.txt` in a private directory. [build-service.sh](build-service.sh) pins this release's exact binary hashes. A different compiler or artifact can change them. A mismatch stops packaging and requires independent review and validation of the pair.
 2. Set `PAIR` to that directory and `NDK` to the relocated [webOS Homebrew native toolchain](https://github.com/webosbrew/native-toolchain) root. This build used the ARM webOS Linux gnueabi SDK, a native C compiler, GNU binutils and tar, curl, qemu-arm, and an ARM Linux runtime at `/usr/arm-linux-gnueabi` (override with `ARM_RUNTIME`). QEMU runs the service checks against an ARM Linux runtime with SDK libraries. It does not emulate webOS.
 3. Use Node 22 and the [LG webOS CLI](https://webostv.developer.lge.com/develop/tools/cli-installation) with the TV profile. Run the following from this directory with an isolated tooling directory outside the package.
 
@@ -113,7 +145,9 @@ node tests/preview.cjs
 
 The package build checks the input pair, exercises service dispatch, builds the ARM service, renders icons and includes a checksum-verified [DTS wordmark](https://github.com/simple-icons/simple-icons/blob/16.0.0/icons/dts.svg). See [notices](notices.txt). The CLI identifies the HTML entry point as architecture-independent. The packaging script sets the final architecture to ARM for the native service, then reopens the package to check its contents and permissions. Output goes to `build/dist`. Preview images in `build/screens` use simulated data and are excluded from the IPK.
 
-## Validation boundary
+## Earlier hardware validation
+
+The following observations apply to the revisions named. Version 0.1.25 was tested on the C5 using the app and a connected eARC receiver. The active source independently confirmed the new audio formats on HDMI 3. The TV supplied the readback for all four ports. The two-second polling interval is unchanged. A source that holds a stale decoder state can still delay safe driver loading or removal.
 
 - The browser test opened the UI extracted from the package with a simulated service. It passed 285 checks, including remote navigation, permission handling, setup, restoration, recovery after reinstall, display bounds, logo baseline alignment, QR decoding for active, stopped, expired, full and cleared histories, all seven sound settings, ARC and Optical selection, return-port speaker fallback, stale values and rejected readbacks.
 - On an OLED77C5PUA running 33.31.69, webOS registered the 0.1.0 ARM package and launched the app. The local service began unprivileged. After explicit approval, it ran with administrator access and the app showed **Compatibility verified** and **Ready to install**. A separate read-only check matched eight reference modules and six audio libraries. The 0.1.1 update exchanged only interface resources and package metadata. It launched successfully but the service started unprivileged again.

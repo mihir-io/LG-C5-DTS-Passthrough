@@ -168,10 +168,11 @@ fn checked_image() -> Result<()> {
     let dir = std::env::current_dir().map_err(|_| "directory")?;
     check(
         own == dir.join("c5-supervisor")
-            && dir.parent() == Some(Path::new("/tmp"))
-            && dir
-                .file_name()
-                .is_some_and(|v| v.to_string_lossy().starts_with("c5-rust.")),
+            && (dir == Path::new("/var/lib/webosbrew/c5-launcher/bin")
+                || (dir.parent() == Some(Path::new("/tmp"))
+                    && dir
+                        .file_name()
+                        .is_some_and(|v| v.to_string_lossy().starts_with("c5-rust.")))),
         "expected temporary directory",
     )?;
     check(
@@ -409,22 +410,39 @@ fn owned(events: &[String]) -> bool {
         == 1
 }
 fn remove(id: u64, start: u64, words: &str) -> Result<()> {
+    remove_tracked(id, start, words, &mut None)
+}
+fn remove_tracked(id: u64, start: u64, words: &str, attempt: &mut Option<u64>) -> Result<()> {
     check(id != 0 && owner()? == id, "driver owner changed")?;
     let c = counters()?;
     check(
         c["mode"] == 7 && c["gate_opened_by_us"] == 1 && c["app_route"] == 0 && owner()? == id,
         "foreign audio owner",
     )?;
-    let begin = now();
+    let begin = now().max(start);
+    *attempt = Some(begin);
     command("/sbin/rmmod", &["earc_route"], 4)?;
+    removal_readback(begin, words)
+}
+fn removal_readback(begin: u64, words: &str) -> Result<()> {
     check(absent()?, "removal failed")?;
-    let events = log(begin.max(start))?;
-    let rows = driver_rows(&events);
+    let events = log(begin)?;
+    restored(&driver_rows(&events), words)
+}
+fn restored(rows: &[&str], words: &str) -> Result<()> {
+    // A final status/name callback can race a manual stop. Ignore only
+    // known playback telemetry. Any other gate change or unload is fatal.
+    let mut lifecycle = rows.iter().copied().filter(|row| {
+        !row.starts_with("hd status codec=")
+            && !row.starts_with("hd name codec=")
+            && !row.starts_with("decoder 0 subscribed to hdmi_dts_format_changed ")
+            && !row.starts_with("decoder 1 subscribed to hdmi_dts_format_changed ")
+    });
     check(
-        rows == [
-            format!("DTS gate restored result=0 words now {words}"),
-            "unloaded".to_owned(),
-        ],
+        lifecycle.next() == Some(format!("DTS gate restored result=0 words now {words}").as_str())
+            && lifecycle.next() == Some("unloaded")
+            && lifecycle.next().is_none()
+            && rows.last() == Some(&"unloaded"),
         "restoration evidence",
     )
 }
@@ -441,6 +459,56 @@ pub(super) fn active(
         )?;
         work()
     })
+}
+fn validate_loaded(start: u64) -> Result<()> {
+    initial_scope(start, false)
+}
+fn validate_resident(start: u64) -> Result<()> {
+    initial_scope(start, true)
+}
+fn initial_scope(start: u64, resident: bool) -> Result<()> {
+    let events = log(start)?;
+    check(
+        owned(&events)
+            && driver_rows(&events)
+                .iter()
+                .filter(|s| s.contains("self-test result=") && s.ends_with(": ok"))
+                .count()
+                == 2,
+        "driver self tests",
+    )?;
+    let c = counters()?;
+    check(
+        c["mode"] == 7
+            && c["gate_open"] == 1
+            && c["gate_opened_by_us"] == 1
+            && c["selftest_passed"] == 1
+            && c["probe_registered"] == 1
+            && c["input_probes_registered"] == 2
+            && c["hd_probes_registered"] == 2
+            && c["mute_registered"] == 1
+            && [
+                "app_route",
+                "app_overrides",
+                "mix_clears",
+                "format_changes",
+            ]
+            .iter()
+            .all(|k| c[*k] == 0)
+            // A real HDMI callback can occur between insertion and readback.
+            // Only the controlled lab trials require zero playback events.
+            && (resident || [
+                "input_starts",
+                "input_properties",
+                "overrides",
+                "calls_matched",
+                "hd_status_accepts",
+                "mute_fixes",
+                "hd_name_fixes",
+            ].iter().all(|k| c[*k] == 0)),
+        "initial driver scope",
+    )?;
+    Ok(())
 }
 fn with_driver(original: &str, work: impl FnOnce(u64) -> Result<()>) -> Result<()> {
     with_release(original, work, |_| Ok(()))
@@ -461,43 +529,7 @@ fn with_release(
     }
     let result = (|| {
         load?;
-        let events = log(start)?;
-        check(
-            owned(&events)
-                && driver_rows(&events)
-                    .iter()
-                    .filter(|s| s.contains("self-test result=") && s.ends_with(": ok"))
-                    .count()
-                    == 2,
-            "driver self tests",
-        )?;
-        let c = counters()?;
-        check(
-            c["mode"] == 7
-                && c["gate_open"] == 1
-                && c["gate_opened_by_us"] == 1
-                && c["selftest_passed"] == 1
-                && c["probe_registered"] == 1
-                && c["input_probes_registered"] == 2
-                && c["hd_probes_registered"] == 2
-                && c["mute_registered"] == 1
-                && [
-                    "app_route",
-                    "app_overrides",
-                    "input_starts",
-                    "input_properties",
-                    "overrides",
-                    "calls_matched",
-                    "hd_status_accepts",
-                    "mute_fixes",
-                    "mix_clears",
-                    "format_changes",
-                    "hd_name_fixes",
-                ]
-                .iter()
-                .all(|k| c[*k] == 0),
-            "initial driver scope",
-        )?;
+        validate_loaded(start)?;
         work(id)
     })();
     if !inserted {

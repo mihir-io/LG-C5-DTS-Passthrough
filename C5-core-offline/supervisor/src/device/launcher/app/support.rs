@@ -80,7 +80,7 @@ fn platform(d: &Value, release: &str) -> Value {
         "webOS":version(field("sdkVersion")), "target":matches_target(d),
         "kernelVersion":version(base),"releaseMatches":release==RELEASE,
         "releaseSha256":(!release.is_empty()).then(||sha(release.as_bytes())),
-        "supervisorVersion":env!("CARGO_PKG_VERSION"),"eventStartup":cfg!(feature="event-startup")})
+        "supervisorVersion":env!("CARGO_PKG_VERSION"),"manualOnly":false,"pollIntervalMs":2000})
 }
 fn fingerprint(bytes: &[u8], expected: &str) -> Value {
     let digest = sha(bytes);

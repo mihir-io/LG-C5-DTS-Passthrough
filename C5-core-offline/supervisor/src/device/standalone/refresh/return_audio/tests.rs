@@ -1,5 +1,57 @@
 use super::*;
 
+#[test]
+fn connected_window_requires_a_fresh_matching_read_after_reconnect() {
+    let images = [1, 2, 3, 4].map(|p| format!("digest-{p}"));
+    let mut window = Tracker::default();
+    for t in [0, 400_000, 800_000] {
+        overlap(
+            &mut window,
+            &Ok(Phase::Connected("same".into())),
+            "same",
+            || Ok(images.clone()),
+            || t,
+        );
+    }
+    assert!(window.see(950_000, images.clone()));
+    for i in 0..4 {
+        let mut changed = images.clone();
+        changed[i].push('x');
+        let t = (1 + i as u64) * 1_000_000;
+        assert!(!window.see(t, changed));
+        assert!(!window.see(t + 100, images.clone()));
+        assert!(window.see(t + 700_000, images.clone()));
+    }
+}
+
+#[test]
+fn overlap_discards_untrusted_data_and_falls_back_to_normal_verification() {
+    let images = [1, 2, 3, 4].map(|p| format!("digest-{p}"));
+    for phase in [
+        Ok(Phase::Changed),
+        Ok(Phase::Negotiating),
+        Ok(Phase::Speaker),
+        Ok(Phase::Connected("other".into())),
+        Err("missing state"),
+        Ok(Phase::Connected("same".into())),
+    ] {
+        let mut window = Tracker::default();
+        assert!(!window.see(1, images.clone()));
+        overlap(
+            &mut window,
+            &phase,
+            "same",
+            || {
+                assert_eq!(phase, Ok(Phase::Connected("same".into())));
+                Err("bad checksum")
+            },
+            || panic!(),
+        );
+        assert!(!window.see(900_000, images.clone()));
+        assert!(window.see(1_600_000, images.clone()));
+    }
+}
+
 fn inputs() -> (Value, Value, Value) {
     (
         json!({"soundOutput":"external_arc","eArcSupport":"on","soundOutputDigital":"passThrough","inputAudioFormatHDMI2":"bitstream"}),

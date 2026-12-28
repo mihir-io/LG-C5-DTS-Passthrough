@@ -31,12 +31,6 @@ pub(super) struct Window {
     next: u64,
 }
 impl Window {
-    // The event path needs the last real transition, without the log-age
-    // floor used by the older listener.
-    pub(super) fn boundary(&self) -> u64 {
-        self.since
-    }
-
     pub(super) fn new(since: u64) -> Self {
         Self {
             since,

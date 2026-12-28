@@ -10,5 +10,8 @@
 .env
 **/build/
 **/inputs/
+!C5-core-offline/supervisor/src/device/standalone/refresh/inputs/
+C5-core-offline/supervisor/src/device/standalone/refresh/inputs/*
+!C5-core-offline/supervisor/src/device/standalone/refresh/inputs/*.rs
 **/target/debug/
 **/target/release/

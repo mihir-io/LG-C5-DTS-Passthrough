@@ -1,11 +1,135 @@
 use super::*;
 
 #[test]
-fn manager_only_accepts_release_with_existing_owner() {
+fn active_release_accepts_final_telemetry_and_requires_exact_restoration() {
+    let ok = "DTS gate restored result=0 words now original";
+    let last = "hd status codec=7 output-type=3 matched=1";
+    let done = "unloaded";
+    assert!(restored(&[ok, done], "original").is_ok());
+    assert!(restored(&[last, ok, "hd name codec=7 entries=6", done], "original").is_ok());
+    for rows in [
+        vec![last, done],
+        vec![done, ok],
+        vec![ok, ok, done],
+        vec![ok, done, last],
+        vec!["DTS gate restored result=-1 words now original", ok, done],
+        vec!["DTS gate restored result=0 words now different", done],
+        vec!["another owner", ok, done],
+    ] {
+        assert!(restored(&rows, "original").is_err());
+    }
+}
+
+#[test]
+fn manual_release_skips_playback_even_for_the_retained_ac3_graph() {
+    // Graylog 2026-12-28, after AC-3 stopped and then the carrier changed
+    // to PCM. The HDMI viewer retained the same stopped six-channel slot.
+    let (mut f, _) = one_closed();
+    f.decoders[1] = ["HDMI_PORT1", "0", "1", "UNKNOWN", "6", "1"].map(str::to_owned);
+    f.arc_fields = json!({"Underflow":"392"});
+    f.hdmi = ["1", "1", "AC3", "48000", "5184", "468750"].map(str::to_owned);
+    for codec in ["AC3", "PCM"] {
+        f.hdmi[2] = codec.into();
+        assert!(drained_slot(&f, "manager", true, 37).is_none());
+        assert!(retained_encoded_port(&f, "manager", true, 37).is_none());
+        assert!(parked_pcm_port(&f, "manager", true, 37).is_none());
+        let mut removed = 0;
+        retire(
+            ReleaseMode::Manual,
+            || panic!("manual removal queried playback"),
+            || Ok(()),
+            || {
+                removed += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(removed, 1);
+    }
+}
+
+#[test]
+fn manual_release_interrupts_playback_but_never_forces_kernel_removal() {
+    let busy = || Err("active decoder");
+    let release = |mode| retire(mode, busy, || Ok(()), || Ok(()));
+    assert_eq!(release(ReleaseMode::Manual), Ok(()));
+    assert_eq!(release(ReleaseMode::Guarded), Err("active decoder"));
+    for mode in [ReleaseMode::Manual, ReleaseMode::Guarded] {
+        for reason in [
+            "driver replaced",
+            "driver changing",
+            "DSP reset",
+            "driver busy",
+            "power transition",
+        ] {
+            assert_eq!(
+                retire(
+                    mode,
+                    || Ok(()),
+                    || Err(reason),
+                    || panic!("unauthorized removal")
+                ),
+                Err(reason)
+            );
+        }
+        let mut attempts = 0;
+        assert_eq!(
+            retire(
+                mode,
+                || Ok(()),
+                || Ok(()),
+                || {
+                    attempts += 1;
+                    Err("kernel busy")
+                }
+            ),
+            Err("kernel busy")
+        );
+        assert_eq!(attempts, 1);
+    }
+}
+
+#[test]
+fn driver_audit_accepts_busy_or_empty_slots_without_authorizing_replay() {
+    let rows = [
+        "decoded LG layout; valid",
+        "hdmi set_output=present",
+        "hdmi break walk complete ok",
+        "hdmi adec table=checked stride=96 codec=+20 open=+8 started=+10",
+        "hdmi cb_output_status=ok shape=1 x bound=4 hd-supported=1",
+        "hdmi cb name-load=ok entries=6",
+        "hdmi adec0 codec@a=0 open@b=0 started@c=0",
+        "hdmi adec1 codec@d=1 open@e=1 started@f=1",
+        "clock3 ready=1 enabled=1 arc-callback=1 result=0 rate=48000 channels=2",
+        "output3 type=3 codec=0 channels=0 rate=48000 on=1 edge=0 source=a",
+        "hdmi gate stock(returns 0) test words=original",
+        "audit complete; unloading",
+    ];
+    let check = |slot: &str, edge: &str| {
+        let mut events: Vec<_> = rows.iter().map(|r| format!("earc_route: {r}")).collect();
+        events[7] = format!("earc_route: hdmi adec1 codec@d={slot}");
+        events[9] = events[9].replace("edge=0", edge);
+        resident_audit(&events)
+    };
+    for codec in [0, 1, 7, 48, 51, 85] {
+        assert_eq!(
+            check(&format!("{codec} open@e=1 started@f=1"), "edge=1"),
+            Ok("original".into())
+        );
+    }
+    assert!(check("0 open@e=1 started@f=1", "edge=0").is_ok());
+    assert!(check("0 open@e=0 started@f=0", "edge=0").is_ok());
+    assert!(check("0 open@e=0 started@f=1", "edge=1").is_err());
+    assert!(check("0 open@e=1 started@f=1", "edge=-1").is_err());
+    assert!(check("1 open@e=1 started@f=2", "edge=0").is_err());
+}
+
+#[test]
+fn manager_can_inspect_silent_graph_but_release_requires_owner() {
     assert_eq!(quiet_port("manager", true, 37), Ok((1, false)));
     assert!(quiet_port("manager", true, 0).is_err());
     for owner in [0, 37] {
-        assert!(quiet_port("manager", false, owner).is_err());
+        assert_eq!(quiet_port("manager", false, owner), Ok((1, false)));
         for release in [true, false] {
             for name in ["", "transition", "other", "manager2", "0", "5"] {
                 assert!(quiet_port(name, release, owner).is_err());
@@ -154,119 +278,6 @@ fn retained_dts_needs_advancing_video_and_stationary_audio_on_the_same_link() {
         )
     );
 }
-#[cfg(feature = "event-startup")]
-#[test]
-fn older_request_survives_polling_but_not_a_real_stream_boundary() {
-    let mut l = Listener::new(Policy::FirstStream);
-    let dts = input("DTS", "48000");
-    assert_eq!(l.poll(70_000_000, &dts), Some((Some(48), 0)));
-    assert_eq!(l.poll(700_000_000, &dts), Some((Some(48), 0)));
-    assert!(l.poll(701_000_000, &input("NO_AUDIO", "0")).is_none());
-    assert_eq!(l.poll(730_000_000, &dts), Some((Some(48), 701_000_000)));
-}
-fn input(codec: &str, rate: &str) -> [String; 6] {
-    let (n, cts) = match codec {
-        "DTS_HD" => ("20736", "468750"),
-        "DTS" => ("5184", "468750"),
-        _ => ("6144", "594000"),
-    };
-    ["1", "1", codec, rate, n, cts].map(String::from)
-}
-#[test]
-fn listener_replays_two_measured_timelines() {
-    // Captured times, format transitions and clock fields from the two
-    // first-stream runs. Ordinary samples only supply a negative boundary.
-    for (timeline, dts, rate, at, failed, code) in [
-        (
-            &[
-                (2067544765, "NO_AUDIO", "0"),
-                (2067997814, "PCM", "0"),
-                (2068097999, "NO_AUDIO", "0"),
-                (2068198211, "NO_AUDIO", "48000"),
-                (2068398576, "PCM", "48000"),
-                (2073743163, "NO_AUDIO", "48000"),
-            ],
-            "DTS",
-            "48000",
-            2073943484,
-            2073977555,
-            48,
-        ),
-        (
-            &[
-                (2170356560, "NO_AUDIO", "0"),
-                (2170721407, "PCM", "0"),
-                (2171623110, "NO_AUDIO", "48000"),
-                (2171923559, "PCM", "48000"),
-                (2229342762, "NO_AUDIO", "0"),
-                (2229442940, "NO_AUDIO", "192000"),
-            ],
-            "DTS_HD",
-            "192000",
-            2229943703,
-            2229956557,
-            51,
-        ),
-    ] {
-        let mut listener = Listener::new(Policy::FirstStream);
-        for &(t, codec, hz) in timeline {
-            assert!(listener.poll(t, &input(codec, hz)).is_none())
-        }
-        let frame = input(dts, rate);
-        let (actual, floor) = listener.poll(at, &frame).unwrap();
-        assert_eq!(actual, Some(code));
-        assert!(floor < failed && floor >= timeline.last().unwrap().0);
-        assert!(listener.poll(at + 50_000, &frame).is_none());
-        assert!(listener.poll(at + 100_000, &frame).unwrap().1 < failed);
-    }
-}
-#[test]
-fn startup_with_a_preexisting_failure_and_a_later_input_switch() {
-    for policy in [Policy::FirstStream, Policy::PowerOn] {
-        let mut l = Listener::new(policy);
-        let frame = input("DTS_HD", "192000");
-        let at = 2_329_684_481;
-        let rejected = 2_329_489_674;
-        assert!(l.poll(at, &frame).unwrap().1 < rejected);
-        l.boundary(at, ("1".to_string(), json!("same service")));
-        l.boundary(at + 150_000, ("4".to_string(), json!("same service")));
-        assert!(l.poll(at + 155_000, &frame).unwrap().1 > rejected);
-        l.boundary(at + 300_000, ("4".to_string(), json!("new service")));
-        assert!(l.poll(at + 320_000, &frame).unwrap().1 >= at + 300_000);
-        l.poll(at + 400_000, &input("PCM", "48000"));
-        let (next, floor) = l.poll(at + 520_000, &input("DTS", "48000")).unwrap();
-        assert_eq!(next, Some(48));
-        assert_eq!(floor, at + 400_000);
-    }
-}
-#[test]
-fn ordinary_audio_never_arms_first_stream_and_early_dts_bypasses_quiet_poll_delay() {
-    for (codec, hz) in [
-        ("NO_AUDIO", "0"),
-        ("PCM", "48000"),
-        ("TRUEHD", "192000"),
-        ("AC3", "48000"),
-        ("DTS_HD", "48000"),
-        ("DTS", "192000"),
-    ] {
-        let f = input(codec, hz);
-        let mut first = Listener::new(Policy::FirstStream);
-        for i in 0..=21600 {
-            assert!(first.poll(i * 1_000_000, &f).is_none())
-        }
-        let mut boot = Listener::new(Policy::PowerOn);
-        assert_eq!(
-            boot.poll(10_000_000, &f).is_some(),
-            matches!(codec, "NO_AUDIO" | "PCM")
-        );
-        assert!(boot.poll(10_100_000, &f).is_none());
-        assert_eq!(
-            boot.poll(10_200_000, &input("DTS", "48000")),
-            Some((Some(48), 10_100_000))
-        );
-    }
-}
-
 fn parked_manager_frame() -> Frame {
     Frame {
         begin: 12,

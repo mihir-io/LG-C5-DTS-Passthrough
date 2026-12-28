@@ -12,6 +12,9 @@ mod optical_profile;
 mod profile;
 mod resident;
 mod standalone;
+pub(super) fn homebrew_start() -> Result<()> {
+    launcher::app::homebrew_start()
+}
 use super::{check, Result};
 use audio::{counters, stable_pcm, Frame};
 use io::*;
@@ -362,13 +365,9 @@ fn recovery_check() -> Result<()> {
     check(s == Snapshot::read()?, "guard changed stock")?;
     report(&json!({"guard":true,"stock":true}))
 }
-pub(super) fn boot() -> Result<()> {
-    launcher::app::boot()
-}
 pub(super) fn run(mode: &str) -> Result<()> {
     match mode {
         "--c5-app" => launcher::app::dispatch(),
-        mode if mode.starts_with("--c5-launch") => launcher::dispatch(mode),
         "--c5-edid-replay" => edid::replay(),
         "--c5-generate-replay" => standalone::generate_replay(),
         "--c5-first-replay" => standalone::first_replay(),
@@ -392,8 +391,6 @@ pub(super) fn run(mode: &str) -> Result<()> {
         "--c5-rejoin-once" => driver::late::local::once(),
         "--c5-rejoin-trial" => driver::late::local::trial(false),
         "--c5-rejoin-secondary" => driver::late::local::trial(true),
-        #[cfg(feature = "boot-lab")]
-        "--c5-boot-gap" | "--c5-boot-gap-extra" => driver::late::local::trial(true),
         "--c5-first-stream" => driver::late::local::first_stream(),
         "--c5-first-guard" => driver::late::local::restore(driver::late::local::Trial::First),
         "--c5-first-driver" => driver::late::local::hold(driver::late::local::Trial::First),

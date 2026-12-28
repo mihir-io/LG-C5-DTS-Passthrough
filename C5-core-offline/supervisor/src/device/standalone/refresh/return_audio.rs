@@ -88,7 +88,10 @@ fn phase(
 }
 
 fn observe(port: usize) -> Result<Phase> {
-    context(false)?;
+    observe_mode(port, false)
+}
+fn observe_mode(port: usize, enable: bool) -> Result<Phase> {
+    context(enable)?;
     let menu = menu_all()?;
     let state = luna("state", json!({}))?;
     let info = luna("info", json!({}))?;
@@ -99,7 +102,7 @@ fn observe(port: usize) -> Result<Phase> {
     )?;
     let sample = phase(port, &menu, &state, &info, &levels()?, tx == "On")?;
     check(menu_all()? == menu, PENDING)?;
-    context(false)?;
+    context(enable)?;
     Ok(sample)
 }
 
@@ -144,20 +147,60 @@ impl Recovery {
 }
 
 fn settle(g: &Goal) -> Result<()> {
+    settle_mode(g, false, None)
+}
+
+// Only the foreground switch may share the observation window. Every
+// lost observation restarts the four-port check. No extra HPD requests,
+// no reads while the transmitter is down, and no early success.
+fn overlap(
+    evidence: &mut Tracker<[String; 4]>,
+    phase: &Result<Phase>,
+    wanted: &str,
+    read: impl FnOnce() -> Result<[String; 4]>,
+    clock: impl FnOnce() -> u64,
+) {
+    if matches!(phase, Ok(Phase::Connected(receiver)) if receiver == wanted) {
+        if let Ok(hashes) = read() {
+            evidence.see(clock(), hashes);
+            return;
+        }
+    }
+    evidence.invalidate();
+}
+
+fn settle_mode(
+    g: &Goal,
+    enable: bool,
+    mut evidence: Option<&mut Tracker<[String; 4]>>,
+) -> Result<()> {
     let end = now() + 11_000_000;
     let mut recovery = Recovery::default();
     while now() < end {
-        let sample = observe(g.port);
-        match recovery.next(now(), sample, &g.receiver)? {
+        let sample = observe_mode(g.port, enable);
+        let observed = now();
+        if let Some(window) = evidence.as_deref_mut() {
+            overlap(
+                window,
+                &sample,
+                &g.receiver,
+                || {
+                    inputs::active()?;
+                    ports()
+                },
+                now,
+            );
+        }
+        match recovery.next(observed, sample, &g.receiver)? {
             Step::Wait => (),
             Step::Reconnect => {
                 // The setting reply can be lost. Send at most one command and
                 // require fresh proof of the link even on a successful reply.
                 let _ = crate::device::launcher::app::reconnect_return(|| {
-                    check(observe(g.port)? == Phase::Speaker, PENDING)?;
+                    check(observe_mode(g.port, enable)? == Phase::Speaker, PENDING)?;
                     let digest = edid(g.port)?;
                     check(digest == g.after || digest == g.before, PENDING)?;
-                    context(false)
+                    context(enable)
                 });
             }
             Step::Verify => return Ok(()),
@@ -228,6 +271,82 @@ pub(super) fn restore(lock: &Locked, a: &Action, targets: Targets) -> Result<()>
     let _ = send_profile(a, false);
     settle(&g).map_err(|_| PENDING)?;
     finish(lock, &bytes, &g, targets)
+}
+
+// A manual pulse may intentionally leave the image unchanged. Keep its
+// receipt distinct from the older mismatch-only restoration goal.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pulse {
+    enabling: bool,
+    link: Goal,
+}
+impl Pulse {
+    fn parse(bytes: &[u8]) -> Result<Self> {
+        let p: Self = serde_json::from_slice(bytes).map_err(|_| PENDING)?;
+        let g = &p.link;
+        check(
+            (1..=4).contains(&g.port)
+                && [&g.before, &g.after, &g.receiver]
+                    .iter()
+                    .all(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())),
+            PENDING,
+        )?;
+        Ok(p)
+    }
+}
+
+// After an interrupted Enable, first recover the original receiver.
+// The new transaction must compute *stock* targets from scratch.
+pub(super) fn resume_pulse(lock: &Locked, bytes: &[u8]) -> Result<bool> {
+    if Goal::parse(bytes).is_ok() {
+        return Ok(false);
+    }
+    let g = Pulse::parse(bytes)?.link;
+    settle(&g)?;
+    check(observe(g.port)? == Phase::Connected(g.receiver), PENDING)?;
+    lock.finish_return(bytes).map_err(|_| PENDING)?;
+    Ok(true)
+}
+
+pub(super) fn pulse(
+    lock: &Locked,
+    a: &Action,
+    enable: bool,
+    evidence: &mut Tracker<[String; 4]>,
+) -> Result<()> {
+    check(a.port == a.sink, PENDING)?;
+    let Phase::Connected(receiver) = observe_mode(a.port, enable)? else {
+        return Err(PENDING);
+    };
+    let pulse = Pulse {
+        enabling: enable,
+        link: Goal {
+            port: a.port,
+            before: a.edit.before.clone(),
+            after: a.edit.after.clone(),
+            receiver,
+        },
+    };
+    let g = &pulse.link;
+    let bytes = serde_json::to_vec(&pulse).map_err(|_| PENDING)?;
+    lock.begin_return(&bytes).map_err(|_| PENDING)?;
+    inputs::active()?;
+    check(
+        observe_mode(g.port, enable)? == Phase::Connected(g.receiver.clone())
+            && edid(g.port)? == g.before
+            && cable(driver_index(g.port)?)? == 1,
+        PENDING,
+    )?;
+    let reply = send_profile(a, enable);
+    // Always finish the link check, including when LG drops the reply.
+    settle_mode(g, enable, Some(evidence))?;
+    check(
+        observe_mode(g.port, enable)? == Phase::Connected(g.receiver.clone()),
+        PENDING,
+    )?;
+    lock.finish_return(&bytes).map_err(|_| PENDING)?;
+    reply
 }
 
 #[cfg(test)]

@@ -319,12 +319,16 @@ fn run(live: bool) -> io::Result<()> {
 }
 fn main() -> io::Result<()> {
     if std::env::args_os().len() == 1 {
-        return device::boot().map_err(io::Error::other);
+        return device::homebrew_start().map_err(io::Error::other);
     }
     match std::env::args().nth(1).as_deref() {
-        Some("--live") => run(true),
+        Some("--live") if cfg!(feature = "lab") => run(true),
         Some("--replay") => run(false),
-        Some(mode) if mode.starts_with("--c5-") => device::run(mode).map_err(io::Error::other),
+        Some(mode)
+            if mode == "--c5-app" || (cfg!(feature = "lab") && mode.starts_with("--c5-")) =>
+        {
+            device::run(mode).map_err(io::Error::other)
+        }
         _ => Err(io::ErrorKind::InvalidInput.into()),
     }
 }

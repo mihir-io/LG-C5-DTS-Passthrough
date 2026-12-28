@@ -6,6 +6,7 @@ use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 #[cfg(not(test))]
 use std::path::Path;
 
+pub(super) const STAGED: &str = "syslog.pending";
 pub(super) const CONFIG: &str = "syslog.conf";
 
 pub(super) fn endpoint(raw: &[u8]) -> Option<SocketAddrV4> {
@@ -47,6 +48,17 @@ fn udp(target: SocketAddrV4, data: &[u8]) -> io::Result<usize> {
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
     socket.set_nonblocking(true)?;
     socket.send_to(data, target)
+}
+
+// Only an explicit foreground test reports local send errors to the UI.
+pub(super) fn test_message(dest: SocketAddrV4) -> io::Result<()> {
+    let packet = verbose_packet("syslog_test", "action=manual", super::now())
+        .ok_or(io::Error::other("invalid test message"))?;
+    let n = udp(dest, packet.as_bytes())?;
+    if n != packet.len() {
+        return Err(io::Error::other("incomplete send"));
+    }
+    Ok(())
 }
 
 fn deliver(
@@ -208,7 +220,7 @@ fn verbose_packet(topic: &'static str, body: &str, at: u64) -> Option<String> {
     let level = if topic.ends_with("_failed") { 132 } else { 134 };
     let seq = SEQUENCE.fetch_add(1, Ordering::Relaxed);
     Some(format!(
-        "<{level}>1 - - c5-dts {} {topic} - uptime_ms={} ver=0.1.21 seq={seq} {body}",
+        "<{level}>1 - - c5-dts {} {topic} - uptime_ms={} ver=0.1.29 seq={seq} {body}",
         std::process::id(),
         at / 1000
     ))
@@ -241,9 +253,8 @@ pub(in crate::device) fn detail(topic: &'static str, args: fmt::Arguments<'_>) {
         });
     }
 }
-pub(in crate::device) fn reason(phase: &'static str, why: &'static str) {
-    let text: String = why
-        .chars()
+pub(in crate::device) fn reason_text(why: &str) -> String {
+    why.chars()
         .take(104)
         .map(|c| {
             if c.is_ascii_alphanumeric() {
@@ -252,7 +263,10 @@ pub(in crate::device) fn reason(phase: &'static str, why: &'static str) {
                 '_'
             }
         })
-        .collect();
+        .collect()
+}
+pub(in crate::device) fn reason(phase: &'static str, why: &'static str) {
+    let text = reason_text(why);
     detail(phase, format_args!("reason={text}"));
 }
 fn atom(s: &str) -> &str {
@@ -306,7 +320,7 @@ mod detail_tests {
         let v = verbose_packet("shutdown_failed", "reason=not_quiet delta_ms=22", 31230).unwrap();
         assert!(
             v.starts_with("<132>1 - - c5-dts ")
-                && v.contains("shutdown_failed - uptime_ms=31 ver=0.1.21 seq=")
+                && v.contains("shutdown_failed - uptime_ms=31 ver=0.1.29 seq=")
         );
         for s in [
             "",

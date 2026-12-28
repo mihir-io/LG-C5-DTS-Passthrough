@@ -3,6 +3,25 @@
 int main(void) {
     for (size_t i=0;i<sizeof operations/sizeof operations[0];i++) {
         const struct operation *op=&operations[i];
+        if (needs_endpoint(op)) {
+            char arg[SYSLOG_ARG_MAX]={0};
+            const char *valid="{\"endpoint\":\"192.168.1.10:5514\"}";
+            assert(lookup(APP_ID,op->name,valid)==op);
+            assert(destination(op,valid,arg));
+            assert(!strncmp(arg,op->arg,strlen(op->arg)));
+            assert(!strcmp(arg+strlen(op->arg),"192.168.1.10:5514"));
+            assert(!lookup(APP_ID ".other",op->name,valid));
+            assert(!lookup(APP_ID,op->name,"{}"));
+            assert(!available(op,false) && available(op,true));
+            assert(lookup(APP_ID,op->name," { \"endpoint\" : \"192.168.255.254:65535\" } ")==op);
+            const char *bad[]={"",NULL,"{\"endpoint\":\"abc:5514\"}","{\"endpoint\":\"10.0.0.1:0\"}",
+                "{\"endpoint\":\"10.0.0.1:123;exit\"}","{\"endpoint\":\"10.0.0.1:65536\"}",
+                "{\"endpoint\":\"256.0.0.1:1\"}","{\"endpoint\":\"10.0.01.1:1\"}",
+                "{\"endpoint\":\"10.0.0.1:1\",\"other\":0}","{\"endpoint\":\"10.0.0.1:1\"}{}",
+                "{\"endpoint\":\"10.0.0.1:1\",\"endpoint\":\"10.0.0.2:1\"}"};
+            for(size_t j=0;j<sizeof bad/sizeof bad[0];j++) assert(!lookup(APP_ID,op->name,bad[j]));
+            continue;
+        }
         assert(lookup(APP_ID,op->name,"{}")==op);
         assert(lookup(APP_ID " 100",op->name," { } \n")==op);
         assert(!lookup(APP_ID ".other",op->name,"{}"));
@@ -15,6 +34,9 @@ int main(void) {
         assert(available(op,true));
         if (op->verb && strcmp(op->verb,"support")) assert(!available(op,false));
     }
+    assert(!strcmp(lookup(APP_ID,"syslogStop","{}")->arg,"pause"));
+    assert(!strcmp(lookup(APP_ID,"syslogStatus","{}")->arg,"status"));
+    assert(!lookup(APP_ID,"enable","{\"endpoint\":\"10.0.0.1:1\"}"));
     assert(!lookup(APP_ID,"run","{}"));
     assert(!lookup(APP_ID,"setSound","{}"));
     assert(!lookup(APP_ID,"hdmi5Bitstream","{}"));
@@ -38,7 +60,12 @@ int main(void) {
     assert(!strcmp(lookup(APP_ID,"badgeHdmi4","{}")->arg,"4"));
     assert(!lookup(APP_ID,"exec","{}"));
     assert(!lookup(APP_ID,"uninstall force","{}"));
-    assert(!lookup(APP_ID,"enable","{}"));
-    assert(!strcmp(lookup(APP_ID,"firstStream","{}")->arg,"first-stream"));
-    assert(!strcmp(lookup(APP_ID,"powerOn","{}")->arg,"power-on"));
+    assert(lookup(APP_ID,"enable","{}")->arg==NULL);
+    assert(!lookup(APP_ID,"enable","{\"mode\":\"power-on\"}"));
+    assert(!lookup(APP_ID,"firstStream","{}"));
+    assert(!lookup(APP_ID,"powerOn","{}"));
+    assert(!lookup(APP_ID,"boot-run","{}"));
+    assert(!lookup(APP_ID,"bootOn","{\"delay\":0}"));
+    assert(!strcmp(lookup(APP_ID,"bootOn","{}")->verb,"boot-on"));
+    assert(!strcmp(lookup(APP_ID,"bootOff","{}")->verb,"boot-off"));
 }

@@ -27,8 +27,8 @@ const TV = (() => {
       catch (_) { finish('Service unavailable'); }
     });
   }
-  async function request(method) {
-    const data=(await call(service+'/'+method,{},40000)).data;
+  async function request(method,body={}) {
+    const data=(await call(service+'/'+method,body,40000)).data;
     if (!data || data.ok===false) throw Error(data && data.reason || 'Operation declined');
     return data;
   }

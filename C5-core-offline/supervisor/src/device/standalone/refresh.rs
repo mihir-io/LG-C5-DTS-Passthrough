@@ -1,10 +1,12 @@
-//! The app and the recurring owner can repair source offers. Only foreground
-//! restoration can pulse the return port, last, under a recovery record.
+//! Manual Enable and Disable refresh all four inputs in the foreground.
+//! A separate path reconciles legacy receipts and incomplete restores.
 use super::*;
 use crate::device::launcher::{syslog, Locked};
+mod inputs;
+mod switch;
+pub(in crate::device) use switch::switch_all;
 mod return_audio;
-mod watch;
-pub(in crate::device) use watch::ProfileWatch;
+pub(in crate::device) use inputs::{read_inputs, withdraw_boot, InputsCheck};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Action {
@@ -13,6 +15,7 @@ struct Action {
     source_level: u8,
     edit: Edit,
     builtin: bool,
+    optical: bool,
 }
 
 fn qualified(out: &Output) -> bool {
@@ -35,7 +38,8 @@ fn eligible(inputs: &Inputs<'_>, port: usize, enable: bool) -> bool {
         1 => true,
         0 => {
             !enable
-                && qualified(inputs.route)
+                && (qualified(inputs.route)
+                    || matches!(inputs.route.route, Route::Arc | Route::Optical))
                 && inputs.route.sink != Some(port)
                 && inputs.menu[format!("inputAudioFormatHDMI{port}")] == "bitstream"
         }
@@ -62,7 +66,7 @@ fn plan(inputs: &Inputs<'_>, port: usize, data: &[u8], enable: bool) -> Result<O
     }
     // A normal LG-generated offer needs no intervention. Only dynamic
     // inputs in both control planes support this particular EIM operation.
-    let r = row(&inputs.controls["data"], "inputPort", port)?;
+    let r = inputs::control(inputs, port)?;
     let t = row(&inputs.info["edidInfo"], "port", port)?;
     if r["ctrlType"] != 2 || t["dynamicEdid"] != true {
         return Ok(None);
@@ -96,6 +100,7 @@ fn plan(inputs: &Inputs<'_>, port: usize, data: &[u8], enable: bool) -> Result<O
         source_level: inputs.links[port - 1],
         edit,
         builtin: false,
+        optical: false,
     }))
 }
 
@@ -157,7 +162,7 @@ fn plan_inputs(
         }
         let data = read(port)?;
         if !enable {
-            if let Some(a) = watch::withdraw(inputs, port, &data)? {
+            if let Some(a) = inputs::withdraw(inputs, port, &data)? {
                 changes.push(a);
                 continue;
             }
@@ -179,14 +184,12 @@ fn same_source(a: &Action, enable: bool, live: [u8; 2]) -> bool {
 fn publish(a: &Action, enable: bool) -> Result<()> {
     context(enable)?;
     if a.source_level == 0 {
-        watch::active()?;
+        inputs::active()?;
     }
     check(
-        (if a.builtin {
+        (if a.optical {
             !enable
-                && a.source_level == 1
-                && a.port != a.sink
-                && cable(driver_index(a.port)?)? == 1
+                && cable(driver_index(a.port)?)? == a.source_level
                 && menu_all()?["soundOutput"] == "external_optical"
         } else {
             same_source(a, enable, link_pair(a.port, a.sink)?)
@@ -195,9 +198,14 @@ fn publish(a: &Action, enable: bool) -> Result<()> {
     )?;
     send_profile(a, enable)?;
     if a.source_level == 0 {
-        watch::active()?;
+        inputs::active()?;
         check(
-            same_source(a, enable, link_pair(a.port, a.sink)?),
+            if a.optical {
+                menu_all()?["soundOutput"] == "external_optical"
+                    && cable(driver_index(a.port)?)? == 0
+            } else {
+                same_source(a, enable, link_pair(a.port, a.sink)?)
+            },
             "HDMI connection changed during restore",
         )?;
     }
@@ -206,8 +214,17 @@ fn publish(a: &Action, enable: bool) -> Result<()> {
 
 fn send_profile(a: &Action, enable: bool) -> Result<()> {
     let values = if a.builtin {
-        check(!enable && a.port != a.sink, "optical release only")?;
-        json!({"is_earc":false,"hpd_reset":true})
+        if enable && a.edit.target == "2c095707150750570701670407" {
+            json!({"is_earc":true,"earc_audio":a.edit.target,"hpd_reset":true})
+        } else {
+            // Re-select LG's built-in profile for the saved model. Do not
+            // import the cached receiver speaker map onto an inactive port.
+            check(
+                !enable || a.edit.target == "320957071507505707013d1ec05f7e07670407",
+                "unexpected built-in target",
+            )?;
+            json!({"is_earc":false,"hpd_reset":true})
+        }
     } else {
         json!({"earc_audio":a.edit.target,"hpd_reset":true})
     }
@@ -246,9 +263,13 @@ fn send_profile(a: &Action, enable: bool) -> Result<()> {
             ),
         );
         if seen == a.edit.after {
+            // An unchanged digest cannot prove an explicit HPD request succeeded.
+            if a.edit.unchanged() {
+                result?;
+            }
             return context(enable);
         }
-        if enable && seen != a.edit.before {
+        if enable && current.is_ok() && seen != a.edit.before {
             return Err("unexpected HDMI readback");
         }
         if now() >= end {
@@ -313,10 +334,6 @@ fn confirm_originals(expected: &Targets) -> Result<()> {
 
 pub(in crate::device) fn verify_restored() -> Result<()> {
     confirm_originals(&[const { None }; 4])
-}
-
-pub(in crate::device) fn enable_installed() -> Result<()> {
-    refresh_installed(None)
 }
 
 pub(in crate::device) fn restore_installed(lock: &Locked) -> Result<()> {
@@ -390,7 +407,7 @@ fn refresh_installed(restore: Option<&Locked>) -> Result<()> {
                 result => return result,
             }
         };
-        if a.port == a.sink {
+        if a.port == a.sink && !a.optical {
             let lock = restore.ok_or("return port during enable")?;
             check(completed[a.port - 1].is_none(), "return port reverted")?;
             for (idx, target) in completed.iter().enumerate() {
